@@ -24,7 +24,7 @@ function fixture(overrides = {}) {
     provider: { list: async (game, type) => { fetches.push([game, type]); return items.filter(i => i.game === game && i.type === type) } },
     store, selectBot: bots => ({ botId: bots[0] }), wasSent: async () => false,
     render: async item => item, send: async (_, item) => { calls.push(item); return 'sent' },
-    now: () => now, logger: (...args) => logs.push(args), ...overrides })
+    now: () => now, drawNewsDelay: () => 0, logger: (...args) => logs.push(args), ...overrides })
   return { service, config, legacy, items, calls, logs, store, fetches, advance: n => { now += n } }
 }
 
@@ -75,6 +75,45 @@ test('三游戏同群共用30秒间隔，多Bot订阅不会重复；不同群可
   await f.service.tick()
   assert.equal(f.calls.length, 4)
   assert.equal(f.calls[3].game, 'zzz')
+})
+
+test('首条资讯从发现时起等待，重复扫描保留抽签，同群后续资讯从上次发送起等待', async () => {
+  const delays = [120000, 65000]
+  const f = fixture({ drawNewsDelay: () => delays.shift() })
+  f.items.push(post('2'))
+  await f.service.tick()
+  f.advance(30000)
+  await f.service.tick()
+  f.advance(89999)
+  await f.service.tick()
+  assert.equal(f.calls.length, 0)
+  f.advance(1)
+  await f.service.tick()
+  assert.deepEqual(f.calls.map(i => i.id), ['1'])
+  f.advance(64999)
+  await f.service.tick()
+  assert.equal(f.calls.length, 1)
+  f.advance(1)
+  await f.service.tick()
+  assert.deepEqual(f.calls.map(i => i.id), ['1', '2'])
+})
+
+test('前瞻按群独立等待，其他群的公告可先发，等待期间撤订阅会取消发送', async () => {
+  const delays = [30000, 120000]
+  const f = fixture({ drawNewsDelay: () => delays.shift() })
+  f.legacy.gsinfoGroup = { 11: [98, 99] }
+  f.legacy.gsannounceGroup = { 11: [97] }
+  f.items.splice(0, 1, post('1', 'gs', 2, { title: '版本前瞻特别节目预告' }), post('2', 'gs', 1))
+  await f.service.tick()
+  assert.deepEqual(f.calls.map(i => i.groupId), ['97'])
+  f.advance(30000)
+  await f.service.tick()
+  assert.deepEqual(f.calls.map(i => i.groupId), ['97', '98'])
+  f.legacy.gsinfoGroup[11] = [98]
+  f.advance(90000)
+  await f.service.tick()
+  assert.deepEqual(f.calls.map(i => i.groupId), ['97', '98'])
+  assert.equal(f.service.pending.size, 0)
 })
 
 test('活动栏目只补前瞻且遵守屏蔽词，超时和未来帖子不进入队列', async () => {
