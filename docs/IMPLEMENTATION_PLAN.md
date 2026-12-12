@@ -75,6 +75,8 @@
 
 ### 验证状态
 
+- [x] 2026-12-13 Windows 本地 4A 拆分后运行 `node tests/run-tests.js`，527/527 通过。新增 5 项，覆盖实体复用与执行前重查、同作者多条请求、指令和养成准入、在途权限变化、直接指令与聊天及异常处理顺序。12 个改动的 JS 文件通过语法检查。使用模拟依赖，未进行真实 QQ、收费 API 或生产性能验证。
+
 - [x] 2026-12-12 Windows 本地运行 `node tests/run-tests.js`，522/522 通过。本轮新增 21 项，覆盖框架分发与配置异常、日志正文开关、损坏记忆隔离、跨群并发、面板触发与计算、回执、长历史检索、批次上限、补话及缓存。38 个改动的 JS 文件通过语法检查。表情目录校验通过 848/848。未连接真实 QQ、收费 API 或生产服务，未测线上内存降幅。
 
 - [x] 2026-10-17 联网首版完整离线测试 168/168 通过，新增 33 项覆盖知识库优先、有限搜索/抓取、模型轮次、取消、缓存、预算持久化、引用与原聊天集成；涉及 JS 语法检查通过。未进行真实收费 API、QQ 或部署验证。
@@ -166,6 +168,23 @@
 默认模型：所有普通聊天、session 记忆评估、后续知识库辅助需求，第一版统一使用 `deepseek-flash`。
 
 ## 4. 推荐目录结构
+
+### 当前聊天运行时分工
+
+2026-12-13 完成 4A 拆分。外部仍通过 `PaimonRuntime.handleEvent` 进入，`ConversationBuffer` 串行调用 `replyBatch`。以下路径相对插件目录。
+
+| 排查环节 | 文件与入口 | 职责 |
+| --- | --- | --- |
+| 启动、重载、批次与卸载 | [paimon-runtime.js](../lib/paimon-runtime.js) | 创建依赖，管理各功能已有的任务集合、发送前复核、批次清理和会话结束评估。 |
+| 消息接纳 | [message-intake.js](../lib/message-intake.js) 的 `receiveMessage` | 过滤合成事件，判断看图与面板触发，补查历史和引用，去重并入队。 |
+| 分流与模型请求 | [chat-service.js](../lib/chat-service.js) 的 `runChatBatch` | 依次检查养成分析、专武图鉴、指令提示或直接调用。需要对话时构建请求，选择普通聊天或带检索的请求。模型选择的指令与直接调用走同一执行入口。 |
+| 组织和保存上下文 | [context-service.js](../lib/context-service.js) | `prepareChatContext` 读取图片、近期会话、记忆和知识，构建消息。`archiveReply` 按确认成功的文字分段归档。 |
+| 回复与错误处理 | [response-service.js](../lib/response-service.js) | `deliverChat` 处理合法沉默、文字、表情和补话元数据。`handleChatError` 区分取消、静默错误与普通兜底。 |
+| 公共权限判断 | [access-policy.js](../lib/access-policy.js) | `sessionAllowed` 检查插件与群范围，`modelJobAllowed` 另核对任务密钥，`commandEventAllowed` 检查原事件、本人消息和群聊或私聊入口。 |
+
+每个批次独立保存配置快照、事件、发送节奏和任务引用。生成请求和解释模型结果使用同一份配置，发出消息前仍按最新权限复核。指令能力白名单、参数、目标、会话归属及各功能的取消条件仍在原模块中判断。修改分流顺序时同时运行 `tests/runtime-integration.test.js` 与 `tests/command-routing.test.js`。
+
+### 早期目录规划
 
 所有文件都放在 `plugins/paimon-plugin` 内。
 
@@ -1135,7 +1154,7 @@ knowledge-provider 检索相关片段
 
 3. 私聊中未知 `#命令` 未被其他插件捕获时，是否也交给 paimon 回复？
 
-   普通聊天继续忽略这些前缀。2026-10-19 已增加默认关闭的独立指令路由：按主人结果列选择的功能进行纠错提醒（不代执行错误指令），明确自然语言请求可以定向调用。覆盖范围、版本/身份约束、验证与限制见 [COMMAND_ROUTING_PLAN.md 第 10 节](COMMAND_ROUTING_PLAN.md#10-2026-10-19-首版实现与验收) 和 README，不通过知识库生成任意指令。
+   普通聊天继续忽略这些前缀。2026-10-19 已增加默认关闭的独立指令路由：按主人结果列选择的功能进行纠错提醒（不代执行错误指令），明确自然语言请求可以定向调用。覆盖范围、版本/身份约束、验证与限制见 [COMMAND_ROUTING_PLAN.md 第 10 节](COMMAND_ROUTING_PLAN.md#10-2026-10-24-标准指令转交实现与验收) 和 README，不通过知识库生成任意指令。
 
 4. 记忆评估失败时，是否允许短暂保存未评估 session 片段用于下次重试？
 

@@ -1,5 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { commandSynthetic } from "../lib/command-bridge.js"
 import { PaimonRuntime } from "../lib/paimon-runtime.js"
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -177,4 +178,106 @@ test("私聊事件贯通触发、回复、session 结束和记忆评估", async 
   assert.equal(logged[0].data.reply, "你好呀")
   assert.equal(runtime.hasSession("private:user:123456"), false)
   await runtime.dispose()
+})
+
+test("指令与养成共用事件准入，保留各功能的开关、游戏及凭据限制", async t => {
+  const runtime = new PaimonRuntime()
+  t.after(() => runtime.dispose())
+  const cfg = {
+    enabled: true, commandRouting: { enabled: true }, buildAnalysis: { enabled: true, games: ["gs"] },
+    deepseek: { apiKey: "test" }, groupWhitelist: { enabled: true, groups: ["88"] },
+    trigger: { privateTrigger: false },
+  }
+  const group = { isGroup: true, group_id: "88", self_id: "9", user_id: "1" }
+  const direct = { isPrivate: true, self_id: "9", user_id: "1" }
+  const check = e => [runtime.commands.enabled(e, cfg), runtime.buildAnalysis.enabled(e, cfg, "gs")]
+  assert.deepEqual(check(group), [true, true])
+  assert.equal(runtime.buildAnalysis.enabled(group, cfg, "sr"), false)
+  for (const e of [direct, { ...group, group_id: "99" }, { ...group, user_id: "9" },
+    { ...group, [commandSynthetic]: true }, { self_id: "9", user_id: "1" }])
+    assert.deepEqual(check(e), [false, false])
+  cfg.trigger.privateTrigger = true
+  assert.deepEqual(check(direct), [true, true])
+  cfg.deepseek.apiKey = ""
+  assert.deepEqual(check(group), [true, false])
+  cfg.enabled = false
+  assert.deepEqual(check(group), [false, false])
+})
+
+test("同批上下文、搜索和表情按实时凭据与白名单复核，关表情只取消表情", async t => {
+  const cfg = {
+    enabled: true, groupWhitelist: { enabled: true, groups: ["88"] },
+    deepseek: { apiKey: "test" }, stickers: { enabled: true }, webSearch: { enabled: true, apiKey: "search" },
+    reply: { minDelayMs: 0, maxDelayMs: 0 },
+    conversation: { recentContext: { enabled: true, persist: false } },
+  }
+  const runtime = new PaimonRuntime({
+    config: { load: async () => cfg },
+    recentContextStore: { configure: async () => {}, chats: new Map() },
+    webSearchService: { configure: async () => {} },
+  })
+  t.after(() => runtime.dispose())
+  const session = { id: "s", scene: "group", groupId: "88", sessionKey: "group:88" }
+  const checks = [], sent = []
+  // Change the settings after registration, before a direct command hint is sent.
+  runtime.commands.prepare = async () => {
+    const [context] = runtime.contextJobs, [search] = runtime.researchJobs, [sticker] = runtime.stickerJobs
+    cfg.stickers.enabled = false
+    runtime.revalidateStickers(cfg)
+    const states = async () => [await runtime.contextAllowed(context), await runtime.researchAllowed(search)]
+    checks.push(sticker.controller.signal.aborted, await states())
+    cfg.deepseek.apiKey = "changed"
+    checks.push(await states())
+    cfg.deepseek.apiKey = "test"
+    checks.push(await states())
+    cfg.groupWhitelist.groups = []
+    return { hint: "撤白后不能发送" }
+  }
+  const result = await runtime.replyBatch({ session, replyBatchMessages: [{ userId: "1", text: "看看面板" }],
+    replyEvent: { reply: async text => sent.push(text) } })
+  assert.deepEqual(checks, [true, [true, true], [false, false], [false, false]])
+  assert.equal(result.origin, "command")
+  assert.equal(result.failed, true)
+  assert.deepEqual(sent, [])
+  assert.equal(runtime.stickerJobs.size + runtime.contextJobs.size + runtime.researchJobs.size, 0)
+})
+
+test("直接路由提前返回，普通批次先组织上下文再请求模型，异常仅发一次兜底", async t => {
+  const calls = []
+  let mode = "direct"
+  const cfg = { enabled: true, deepseek: { apiKey: "test" }, memory: { enabled: true, userMemoryEnabled: true },
+    reply: { minDelayMs: 0, maxDelayMs: 0, split: false }, stickers: { enabled: false } }
+  const runtime = new PaimonRuntime({
+    config: { load: async () => cfg, getPersona: () => "派蒙", getStickers: () => ({}) },
+    memoryStore: { readMany: async () => { calls.push("memory"); return {} } },
+    knowledgeProvider: async () => { calls.push("knowledge"); return { text: "" } },
+    client: { complete: async () => {
+      calls.push("model")
+      if (mode === "error") throw Error("offline")
+      return { data: { reply: "正常回复", emotion: "neutral" } }
+    } },
+    modelLogger: { write: async event => calls.push(event) }, logger: () => {},
+  })
+  t.after(() => runtime.dispose())
+  runtime.buildAnalysis.select = () => { calls.push("analysis"); return null }
+  runtime.signatureWeapons.select = async () => { calls.push("atlas"); return null }
+  runtime.commands.prepare = async () => {
+    calls.push("route")
+    return mode === "direct" ? { direct: { action: "invoke_command" } } : null
+  }
+  runtime.commands.invoke = async () => { calls.push("command"); return { attempts: 1, successes: 1 } }
+  const session = { id: "s", scene: "private", sessionKey: "private:user:1", participants: {}, sessionBatches: [] }
+  const e = { isPrivate: true, user_id: "1", self_id: "2", reply: async text => { calls.push(text); return true } }
+  const run = () => runtime.replyBatch({ session, replyBatchEvents: [e], replyEvent: e,
+    replyBatchMessages: [{ userId: "1", text: "派蒙你好", displayName: "甲" }] })
+  assert.equal((await run()).origin, "command")
+  const route = ["analysis", "atlas", "route"]
+  assert.deepEqual(calls.splice(0), [...route, "command"])
+  mode = "chat"
+  assert.deepEqual((await run()).sentSegments, ["正常回复"])
+  const chat = [...route, "memory", "knowledge", "model"]
+  assert.deepEqual(calls.splice(0), [...chat, "正常回复", "reply_sent"])
+  mode = "error"
+  assert.equal((await run()).failed, true)
+  assert.deepEqual(calls, [...chat, "派蒙有点困了，稍后再聊吧", "reply_sent"])
 })

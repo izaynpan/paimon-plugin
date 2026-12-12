@@ -8,7 +8,7 @@
 
 2026-12-12 更新。普通读取只检查当前聊天的过期记录。启动、保留策略或白名单变更，以及约每分钟的定时清理会检查全部聊天。读取不刷新有效期。只有确认成功的回复分段可供后续引用。活跃上下文的批次上限独立于近期归档容量，见 [README](../README.md#连续群聊与发送确认)。
 
-- `lib/recent-context.js`：限期问答、作者/消息命名空间、容量与候选选择；`lib/cache-file.js`：串行原子快照和损坏降级；`lib/quoted-message.js`：同范围安全单条原文读取。`paimon-runtime` 连接触发、引用预算、成功发送归档、条件撤销与重启生命周期，旧资料不进入 sessionBatches。
+- `lib/recent-context.js`：限期问答、作者/消息命名空间、容量与候选选择；`lib/cache-file.js`：串行原子快照和损坏降级；`lib/quoted-message.js`：同范围安全单条原文读取。2026-12-13 起，`lib/message-intake.js` 负责触发和引用补查预算，`lib/context-service.js` 负责选取近期上下文和成功发送归档，`lib/paimon-runtime.js` 保留条件撤销与重启生命周期。旧资料不进入 sessionBatches。
 - `web-search.js`：有效 TTL 选择、公开工具缓存和带版本/凭证分区的证据快照；近期批次仅保存证据哈希引用，正文不混入聊天档案。公开结果与证据快照各 100 项硬上限。`prompt-builder` 以独立只读材料提供候选、原文或引用不可用状态。
 - 引用协议已核对本地 OneBot 适配器的 `get_msg` 与发送回执，以及 [NapCat GetMsg 官方实现](https://github.com/NapNeko/NapCatQQ/blob/main/packages/napcat-onebot/action/msg/GetMsg.ts) 的字段；尚未在实际部署的 NapCat 版本上验证本插件新增链路。私聊协议未能证明 Bot 发出消息的收件人时拒绝使用，本地发送映射仍可读取。只接受结构化文字，CQ 字符串降级。
 - 候选由引用对应问答、对应旧 session 开头、文本匹配、发言者和时间确定，不声称实现了实体识别或模型语义分类器。每批最终取最后明确引用对应的已取得原文，初始化等待期间新增的引用可能因共享预算/队列而不可用；不逐条追加查询和长等待。

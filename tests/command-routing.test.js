@@ -990,3 +990,40 @@ test('框架按优先级分发时，派蒙配置不可读仍由下一个插件�
   assert.equal(reads, 1)
   assert.deepEqual(e.sent, ['其他插件的帮助'])
 })
+
+test('指令候选与游戏推断复用本条实体，执行前仍按最新词典核验', async () => {
+  const scans = new Map()
+  let changed = false
+  const { router: r, config, calls } = router(cfg(), { entities: { ...entities,
+    async inText(game, kind, text) {
+      const key = [game, kind, text].join(':')
+      scans.set(key, (scans.get(key) || 0) + 1)
+      return changed ? [] : entities.inText(game, kind, text)
+    } } })
+  const e = event('派蒙，看看水神攻略')
+  const prepared = await prepare(r, [e], config)
+  assert.deepEqual(prepared.games, ['gs'])
+  assert.ok(prepared.capabilities.some(c => c.id === 'gs.guide'))
+  assert.match(prepared.prompt, /芙宁娜/)
+  const key = 'gs:character:看看水神攻略'
+  assert.equal(scans.get(key), 1)
+  assert.ok([...scans.values()].every(count => count === 1))
+  changed = true
+  const result = await r.invoke(decision('gs.guide', 'c0', { character: '芙宁娜' }), prepared, config, async () => true)
+  assert.equal(result.reason, 'entity_not_in_source')
+  assert.equal(scans.get(key), 2)
+  assert.equal(calls.length, 0)
+  const next = await prepare(r, [event(e.msg, { user_id: 'b' })], config)
+  assert.deepEqual(next.games, [])
+  assert.equal(scans.get(key), 3)
+})
+
+test('同一作者多次请求按最后一条有效来源打分，后续闲聊不替换已命中的主题', async () => {
+  const { router: r, config } = router()
+  const latest = event('派蒙，水神攻略')
+  const only = await prepare(r, [latest], config)
+  const mixed = await prepare(r, [event('派蒙，查星铁星琼账本'), latest, event('今天天气真好')], config)
+  assert.equal(mixed.sources[0].key, 'c1')
+  assert.deepEqual(mixed.games, ['gs'])
+  assert.deepEqual(mixed.capabilities.map(c => c.id), only.capabilities.map(c => c.id))
+})

@@ -113,7 +113,9 @@
 - `lib/build-analysis-prompt.js`：三类证据、数据边界和最终结构。
 - 对应离线测试；按需将搜索编排拆出可复用接口，避免拷贝另一套预算/缓存实现。
 
-现有文件小范围修改：`paimon-runtime.js` 在普通面板 direct 分支前处理分析；`command-router.js`/意图识别增加受限分析动作；`research.js` 接收公开知识覆盖信息与面板事实，并在该任务最终阶段禁止返回其他执行动作。配置建议独立 `buildAnalysis.enabled`，安装默认关闭；附 `games: [gs]`、`includePanelImage: true`、`searchMode: auto`，均继续服从总开关/白名单/目标边界。
+2026-12-13 拆分后，`message-intake.js` 负责接纳分析请求，`chat-service.js` 在普通面板 direct 分支前处理分析。`access-policy.js` 复用事件准入判断，`build-analysis.js` 继续限制游戏、面板能力和模型凭据。
+
+早期规划中，`command-router.js`/意图识别增加受限分析动作；`research.js` 接收公开知识覆盖信息与面板事实，并在该任务最终阶段禁止返回其他执行动作。配置建议独立 `buildAnalysis.enabled`，安装默认关闭；附 `games: [gs]`、`includePanelImage: true`、`searchMode: auto`，均继续服从总开关/白名单/目标边界。
 
 第一阶段一次交付完整链路：原神单角色分析 + 喵喵实际评分 + 公开检索 + 原面板图 + 降级和取消。第二阶段再做确定场景伤害对比、换装模拟与星铁专用分析，不作为首版必需条件。
 
