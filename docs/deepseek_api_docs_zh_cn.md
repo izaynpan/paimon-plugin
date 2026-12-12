@@ -1267,6 +1267,8 @@ Schema：
 
 ## 图像理解与 Files API
 
+2026-12-12 单独复核了[图像理解指南](https://api-docs.deepseek.com/zh-cn/guides/vision/)和[模型能力表](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)。图像格式按内容识别。内联 Base64 编码后计入 48 MiB 请求体上限。派蒙的[图片理解](../README.md#图片理解)选择单图内联，插件另限原图 8 MiB，使用 Flash 提取摘要，后续聊天复用文字。Files API 可复用上传文件，但再次把文件传给模型仍属于图片输入。
+
 Flash 支持图片输入；Pro 不支持。Chat Completions 的 user.content 可使用内容块数组：
 
 ```json

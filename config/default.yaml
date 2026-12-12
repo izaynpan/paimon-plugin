@@ -70,6 +70,15 @@ conversation:
     historyMaxPages: 3
     historyTimeoutMs: 1500
 
+# 图片会发送到配置的 DeepSeek 接口。仅处理已接纳的聊天，不常驻监听群图片。
+vision:
+  enabled: false
+  quoted: true          # 读取显式引用中的图片，独立于近期文字归档
+  recentBotMs: 90000    # @派蒙或问图时回看刚发出的 Bot 图片，0 禁用自动关联
+  maxImages: 3          # 每批最多 1～5 张，优先本批和引用
+  timeoutMs: 20000      # 整批图片读取及识别预算，超时继续文字对话
+  cacheMs: 86400000     # 同聊天摘要在内存中最多保留一天，重启清空
+
 deepseek:
   apiKey: ""
   apiKeyEnv: DEEPSEEK_API_KEY
