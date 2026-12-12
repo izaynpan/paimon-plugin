@@ -72,3 +72,40 @@ test("失败评估材料单独保存且按上限清理", async t => {
   assert.equal(files.length, 2)
   assert.ok(files.every(file => file.endsWith(".json")))
 })
+
+test("损坏记忆首次写入前隔离原文件", async t => {
+  const { store } = await makeStore(t)
+  await fs.mkdir(store.usersDir, { recursive: true })
+  await fs.writeFile(store.userFile("1"), "{broken")
+  assert.equal((await store.read("1")).memory, "")
+  await store.update("1", r => ({ ...r, memory: "new" }))
+  const backup = (await fs.readdir(store.usersDir)).find(name => name.endsWith(".corrupt"))
+  assert.equal(await fs.readFile(path.join(store.usersDir, backup), "utf8"), "{broken")
+  assert.equal((await store.read("1")).memory, "new")
+})
+
+test("同一用户跨群评估从读取到写入串行，其他用户独立执行", async t => {
+  const { store } = await makeStore(t)
+  const { evaluateSessionMemory } = await import("../lib/memory-compressor.js")
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const seen = []
+  const run = (id, userId) => evaluateSessionMemory({
+    session: { id, participants: { [userId]: { userId } },
+      sessionBatches: [{ messages: [{ userId, text: id }], reply: "ok" }] },
+    config: { memory: { enabled: true, userMemoryEnabled: true } }, memoryStore: store,
+    client: { complete: async ({ messages }) => {
+      const old = JSON.parse(messages[1].content).participants[0].oldMemory
+      seen.push(id)
+      if (id === "A") await gate
+      return { data: { userMemoryUpdates: [{ userId, shouldUpdateMemory: true, newMemory: old + id }] } }
+    } },
+  })
+  const a = run("A", "1"), b = run("B", "1")
+  await run("C", "2")
+  assert.ok(!seen.includes("B"))
+  release()
+  await Promise.all([a, b])
+  assert.equal((await store.read("1")).memory, "AB")
+  assert.equal(store.evaluations.size, 0)
+})

@@ -114,3 +114,16 @@ test("评估成功应用更新，失败则保留旧记忆并保存材料", async
   assert.equal(applied.length, 2)
   assert.deepEqual(applied[1].updates, [])
 })
+
+test("失败聊天不发起记忆评估，混合会话排除仅失败用户", async () => {
+  const failed = { failed: true, messages: [{ userId: "654321", text: "失败内容" }] }
+  const input = { config, session: { ...session, sessionBatches: [failed] },
+    memoryStore: { readMany: async () => ({}), applySessionEvaluation: async () => {} },
+    client: { complete: async ({ messages }) => {
+      assert.doesNotMatch(messages[1].content, /654321|失败内容/)
+      return { data: { userMemoryUpdates: [] } }
+    } } }
+  assert.equal((await evaluateSessionMemory(input)).skipped, true)
+  input.session.sessionBatches.push(...session.sessionBatches)
+  assert.ok((await evaluateSessionMemory(input)).evaluation)
+})

@@ -46,10 +46,13 @@ conversation:
   # 开启后称呼优先取群名片，其次 QQ 昵称，再缺失用“旅行者”；关闭则默认称呼“旅行者”。
   useUserNickname: true
   debounceMs: 3000
+  maxDebounceMs: 12000 # 从本批第一条起最多等待12秒，上一批仍在回复时串行等待
+  maxBatchMessages: 64 # 待回复消息最多200条，达到配置值即安排处理
+  maxBatchChars: 16000 # 待回复正文总长度最多64000，超出剩余容量的新消息不接纳
   activeWindowMs: 90000
   collectAllNonCommandInActiveGroupSession: true
   collectPrivateFollowupWithoutTrigger: true
-  maxContextBatches: 6
+  maxContextBatches: 6 # 活跃上下文最多保留24批，记忆评估另计
   # 独立于长期记忆；只保存已触发问答，不延长 90 秒活跃窗口。
   recentContext:
     enabled: false
@@ -116,7 +119,7 @@ memory:
 
 runtime:
   persistActiveSessions: false
-  saveFailedMemoryEvaluations: true
+  saveFailedMemoryEvaluations: true # 独立于日志开关，失败时会保存对话和记忆正文
   maxFailedMemoryEvaluationFiles: 20
 
 reply:
@@ -132,7 +135,7 @@ reply:
   minSegmentLength: 6
   maxSegmentLength: 180
   keepCodeBlockTogether: true
-  sendRetries: 1
+  sendRetries: 1 # 仅明确拒绝才重试，回执不明时停止
 
 persona:
   file: persona.md

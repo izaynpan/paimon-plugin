@@ -352,3 +352,24 @@ test("攻略同批表情同步加速，之后错误兜底仍用普通节奏", as
   await r.turn()
   assert.equal(r.logs.at(-1).data.pacing[0].replyKind, "chat")
 })
+
+test('发送未确认时不重试、不归档、不更新时钟，明确拒绝仍有限重试', async t => {
+  const pacer = new ReplyPacer({ sleep: async () => {} })
+  t.after(() => pacer.dispose())
+  for (const receipt of [null, undefined, {}, { message_id: [], data: [Error('unknown')] },
+    { message_id: [1], data: [{ message_id: 1 }, Error('partial')] }, { retcode: 1 }, { error: [Error('timeout')] },
+    { message_id: '42', data: [{ retcode: 1400 }] }, { retcode: 1, message_id: '42' },
+    { status: 'failed', data: [{ message_id: '42' }] }, { retcode: 1400, data: [{ message_id: '42' }] }]) {
+    let sends = 0, archives = 0, timing
+    assert.equal(await pacer.send({ value: 'test', options: { sendRetries: 1 },
+      reply: async () => { sends++; return receipt }, onSent: () => archives++, onTiming: t => { timing = t } }), false)
+    assert.equal(sends, 1)
+    assert.equal(archives, 0)
+    assert.equal(timing.delivery, 'uncertain')
+    assert.equal(timing.previousSentAt, null)
+  }
+  let sends = 0
+  assert.equal(await pacer.send({ value: 'test', options: { sendRetries: 1 },
+    reply: async () => ++sends === 1 ? { retcode: 1400 } : { data: { message_id: 42 } } }), true)
+  assert.equal(sends, 2)
+})

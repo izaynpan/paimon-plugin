@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { ConversationBuffer } from "../lib/conversation-buffer.js"
+import { ConversationBuffer, batchLimits } from "../lib/conversation-buffer.js"
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 const setTimer = (fn, ms) => ({ handle: setTimeout(fn, ms) })
@@ -127,4 +127,78 @@ test("回复期间的新消息进入下一批，同一 session 不并发调用�
   assert.equal(maxActive, 1)
   assert.equal(buffer.get("private:user:1").sessionBatches.length, 2)
   buffer.dispose()
+})
+
+test("普通群聊持续发言也按首条12秒截止，已到期不再接受普通续话", async () => {
+  let now = 0, timer
+  const b = new ConversationBuffer({ now: () => now, clearTimer: () => {},
+    setTimer: (fn, ms) => (timer = { fn, deadline: now + ms }) })
+  for (let i = 0; i < 12; i++) {
+    now = i * 1000
+    b.addMessage({ sessionKey: "g", scene: "group", message: message("1", "你好") })
+    assert.equal(timer.deadline, Math.min(12000, now + 3000))
+  }
+  now = 90000
+  assert.equal(b.has("g"), false)
+  b.dispose()
+})
+
+test("排队期间控制数量和总字符，触顶立即调度，保留已接纳消息", async () => {
+  let release, timer
+  const b = new ConversationBuffer({ onReplyBatch: () => new Promise(resolve => { release = resolve }),
+    setTimer: (fn, ms) => (timer = { fn, ms }), clearTimer: () => {} })
+  const add = text => b.addMessage({ sessionKey: "g", scene: "group", message: message("1", text),
+    limits: batchLimits({ maxBatchMessages: 2, maxBatchChars: 6 }) })
+  add("本批")
+  const pending = b.flush("g")
+  add("一二三")
+  assert.equal(add("四五六七"), false)
+  add("四")
+  assert.equal(add("五"), false)
+  release({ reply: "好" })
+  await pending
+  assert.equal(timer.ms, 0)
+  assert.deepEqual(b.get("g").pendingMessages.map(m => m.text), ["一二三", "四"])
+  b.dispose()
+})
+
+test("近期批次和记忆材料分别有界，早期有效发言不会被后续沉默冲掉", async () => {
+  let ended, memory
+  const b = new ConversationBuffer({
+    onReplyBatch: async ({ session }) => session.completedBatches < 3 ? { reply: "回复" } : { skipped: true },
+    onSessionEnd: (snapshot, evaluation) => { ended = snapshot; memory = evaluation },
+  })
+  for (let i = 0; i < 15; i++) {
+    b.addMessage({ sessionKey: "g", scene: "group", message: message(String(i), "消息" + i),
+      limits: batchLimits({ maxContextBatches: 2 }),
+      memory: { enabled: true, userMemoryEnabled: true, maxSessionMessagesForEvaluation: 4 } })
+    await b.flush("g")
+    assert.ok(b.get("g").sessionBatches.length <= 2)
+  }
+  await b.finish("g")
+  assert.equal(ended.completedBatches, 15)
+  assert.deepEqual(Object.keys(ended.participants), ["13", "14"])
+  assert.deepEqual(Object.keys(memory.participants), ["0", "1"])
+  assert.equal(memory.sessionBatches.length, 2)
+  assert.equal(memory.sessionBatches[0].messages[0].text, "消息0")
+  assert.ok(!("event" in memory.sessionBatches[0].messages[0]))
+})
+
+test("记忆中途关闭再开启，旧会话不再提供评估材料，新会话可正常评估", async () => {
+  const results = []
+  const b = new ConversationBuffer({ onReplyBatch: async () => ({ reply: "回复" }),
+    onSessionEnd: (snapshot, memory) => results.push(memory) })
+  const turn = async text => {
+    b.addMessage({ sessionKey: "g", scene: "group", message: message("1", text),
+      memory: { enabled: true, userMemoryEnabled: true } })
+    await b.flush("g")
+  }
+  await turn("旧消息")
+  b.discardMemory(() => false)
+  await turn("同一会话")
+  await b.finish("g")
+  await turn("新会话")
+  await b.finish("g")
+  assert.equal(results[0], null)
+  assert.deepEqual(results[1].sessionBatches.map(batch => batch.messages[0].text), ["新会话"])
 })

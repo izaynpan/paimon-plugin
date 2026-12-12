@@ -17,8 +17,8 @@ export class PaimonChat extends plugin {
       await paimonRuntime.initialize()
       // Newer TRSS loaders explicitly manage plugin-owned resources on unload.
       this.addCleanup?.(() => paimonRuntime.dispose(), () => paimonRuntime.initialize())
-    } catch (error) {
-      paimonLog("error", "paimon-plugin 初始化失败", error)
+    } catch {
+      paimonLog("error", "paimon-plugin 初始化失败，请检查配置和依赖")
       return "return"
     }
   }

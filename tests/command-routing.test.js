@@ -935,3 +935,58 @@ test('面板请求到达时旧聊天已在节奏等待，也不会先发旧话�
     assert.equal(runtime.buffer.get('group:group').sessionBatches[0].reply, '')
   } finally { await runtime.dispose() }
 })
+
+test('派蒙配置异常时放行其他指令，原回复包括失败只调用一次', async () => {
+  let broken = true
+  const commands = new CommandRouter({ getConfig: async () => {
+    if (broken) throw Error('invalid configuration')
+    return cfg()
+  } })
+  const e = event('#帮助')
+  assert.equal(await commands.loginGuide(e), false)
+  broken = false
+  await commands.observe(e)
+  broken = true
+  await e.reply('其他插件回复')
+  assert.deepEqual(e.sent, ['其他插件回复'])
+  let attempts = 0
+  const failing = event('#帮助', { reply: async () => { attempts++; throw Error('send failed') } })
+  broken = false
+  await commands.observe(failing)
+  broken = true
+  await assert.rejects(failing.reply('原文'), /send failed/)
+  assert.equal(attempts, 1)
+})
+
+test('开启引用读取后独立面板请求仍能转交，引用内容不参与授权', async t => {
+  const { router: commands, config, calls } = router()
+  config.conversation.recentContext = { enabled: true, persist: false }
+  const rt = new PaimonRuntime({ config: { load: async () => config }, commandRouter: commands,
+    recentContextStore: { configure: async () => {}, chats: new Map() },
+    webSearchService: { configure: async () => {} } })
+  t.after(() => rt.dispose())
+  const e = event('看下芙宁娜面板', { reply_id: 'old' })
+  assert.equal(await rt.handleEvent(e), true)
+  await rt.buffer.flush('group:group')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].capability.id, 'gs.panel.show')
+  assert.equal(calls[0].original, e)
+})
+
+test('框架按优先级分发时，派蒙配置不可读仍由下一个插件正常响应 #帮助', async () => {
+  const { loader } = createCommandLoader({ init: async () => {} })
+  let reads = 0
+  const commands = new CommandRouter({ getConfig: async () => { reads++; throw Error('invalid configuration') } })
+  class Observer { loginGuide(e) { return commands.loginGuide(e) } }
+  class Help { help(e) { return e.reply('其他插件的帮助') } }
+  loader.count = loader.setLimit = () => {}
+  loader.checkBlack = loader.checkLimit = () => true
+  loader.priority = [
+    { class: Observer, plugin: { name: '派蒙指令观察', event: 'message', rule: [{ reg: /^#/, fnc: 'loginGuide' }] } },
+    { class: Help, plugin: { name: '帮助', event: 'message', rule: [{ reg: /^#帮助$/, fnc: 'help' }] } },
+  ]
+  const e = event('#帮助', { msg: '' })
+  await loader.deal(e)
+  assert.equal(reads, 1)
+  assert.deepEqual(e.sent, ['其他插件的帮助'])
+})

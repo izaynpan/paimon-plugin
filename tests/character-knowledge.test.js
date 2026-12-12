@@ -424,7 +424,10 @@ test('characters: missing optional pinyin dependency does not prevent module imp
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   const file = path.join(root, 'entities.mjs')
   const code = await fs.readFile(path.join(pluginRoot, 'lib/knowledge/entities.js'), 'utf8')
-  await fs.writeFile(file, code.replace("('pinyin-pro')", "('paimon-intentionally-missing-pinyin-for-test')"))
+  // Keep the real shared query parser when relocating the module to isolate pinyin.
+  const parser = pathToFileURL(path.join(pluginRoot, 'lib/knowledge/search.js')).href
+  await fs.writeFile(file, code.replace("'./search.js'", JSON.stringify(parser))
+    .replace("('pinyin-pro')", "('paimon-intentionally-missing-pinyin-for-test')"))
   const module = await import(pathToFileURL(file))
   assert.throws(() => module.prepareEntities({ schemaVersion: 1, entities: [{ id: 'gs.character.test', name: '测试', profiles: [], aliases: [] }] }), /pinyin-pro/)
 })
@@ -433,4 +436,13 @@ test('characters: a mixed-identity voice page is not automatically attributed to
   const { index } = await prepared()
   assert.equal(query(index, '雷电将军怎么评价八重神子').matches.length, 0)
   assert.ok(query(index, '雷电将军喜欢什么食物').matches.every(d => /多个说话者或身份/.test(d.block)))
+})
+
+test('characters: 优先保留长历史之后的本轮角色问题', async () => {
+  const { index } = await prepared()
+  const plan = characterQuery({ replyBatchMessages: [
+    { userId: '1', text: '早前消息'.repeat(250), preTrigger: true },
+    { userId: '1', text: '派蒙，芙宁娜是谁？' },
+  ] }, index.registry)
+  assert.ok(plan.matches.some(m => m.canonical === '芙宁娜'))
 })

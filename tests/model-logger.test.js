@@ -198,3 +198,14 @@ test("非法 JSON 错误日志保留模型原始回复", async () => {
   assert.equal(entries[1].data.error.responseContent, "not-json")
   assert.equal(entries[1].data.error.usage.total_tokens, 5)
 })
+
+test("隐藏正文时记忆事件只保留统计，省略模型错误正文", async () => {
+  const { prepareEntry } = await import("../lib/model-logger.js")
+  for (const options of [{ includePrompt: false }, { includeResponse: false }]) {
+    const entry = prepareEntry("memory_applied", { sessionSummary: "private",
+      updates: [{ shouldUpdateMemory: true, newMemory: "private", updateReason: "private" }] }, options)
+    assert.equal(entry.updateCount, 1)
+    assert.doesNotMatch(JSON.stringify(entry), /private/)
+  }
+  assert.equal(prepareEntry("memory_failed", { error: { message: "private" } }, { includeResponse: false }).error.message, undefined)
+})

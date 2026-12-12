@@ -408,3 +408,19 @@ test("另一会话能在当前补话API等待时正常回复", async t => {
   resolve({ data: proactive }); await flight
   assert.equal(f.sent.length, 3)
 })
+
+test("提问批次滚出短期上下文后，补话判断仍看到保留的后续发言", async t => {
+  const f = fixture(t)
+  f.cfg.conversation.maxContextBatches = 1
+  await f.turn()
+  await f.turn(f.skip("unrelated"), f.event("甲在聊别的", { user_id: "2", atBot: false }))
+  await f.turn(f.skip("unrelated"), f.event("乙的最新话题", { user_id: "3", atBot: false }))
+  f.advance(30000)
+  f.autonomous.push(proactive)
+  await f.fire()
+  const call = f.calls.at(-1)
+  assert.equal(call.trace.type, "unanswered_follow_up")
+  const { afterQuestion } = JSON.parse(call.messages[1].content)
+  assert.match(afterQuestion, /乙的最新话题/)
+  assert.doesNotMatch(afterQuestion, /甲在聊别的/)
+})

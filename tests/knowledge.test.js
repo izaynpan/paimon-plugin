@@ -300,3 +300,13 @@ test('knowledge: runtime answers through local-only flow; disabled or rekeyed jo
     } finally { await runtime.dispose() }
   }
 })
+
+test('长历史不会挤出当前问题，显式补查仍独立', () => {
+  const args = { replyBatchMessages: [
+    { preTrigger: true, text: '背景'.repeat(500) }, { text: '派蒙，雷电影是谁？' }] }
+  const plan = queryFor(args, groups)
+  assert.ok(plan.current.length <= 700)
+  assert.match(plan.current, /雷电影是谁/)
+  assert.deepEqual(plan.entities, [groups[0]])
+  assert.equal(queryFor({ ...args, query: '雷电真' }, groups).current, '雷电真')
+})

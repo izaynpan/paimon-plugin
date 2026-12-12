@@ -84,3 +84,50 @@ test("用户配置不存在时从默认配置创建", async t => {
   const created = JSON.parse(await fs.readFile(path.join(dir, "config.yaml"), "utf8"))
   assert.equal(created.deepseek.model, "deepseek-flash")
 })
+
+test("整组重载失败保留有效快照，连续保存、增删事件和不同订阅者互不影响", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "paimon-watch-"))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const dir = path.join(root, "config")
+  await fs.mkdir(dir)
+  const write = (name, data) => fs.writeFile(path.join(dir, name), data)
+  await write("default.yaml", JSON.stringify({ enabled: true, deepseek: {}, groupWhitelist: { enabled: false, groups: [] } }))
+  await write("config.yaml", '{"enabled":false}')
+  await write("persona.md", "旧人设")
+  await write("stickers.yaml", "{}")
+  let closed = 0, created = 0, count = 0, reads = 0
+  const handlers = {}, observe = () => count++
+  const c = new PaimonConfig({ root, env: {}, yamlParser: data => { reads++; return JSON.parse(data) },
+    watcherFactory: () => { created++; return { on: (type, fn) => { handlers[type] = fn }, close: () => closed++ } } })
+  const broken = () => { throw Error("listener") }
+  await Promise.all([c.startWatching(broken), c.startWatching(observe)])
+  assert.equal(created, 1)
+  const initial = await c.load()
+  await write("persona.md", "新人设")
+  await write("stickers.yaml", "[")
+  await handlers.change()
+  assert.equal(c.getPersona(), "旧人设")
+  await write("stickers.yaml", "{}")
+  for (const raw of ["{", "[]", '{"groupWhitelist":{"groups":"bad"}}']) {
+    await write("config.yaml", raw)
+    await handlers.change()
+    assert.equal(await c.load(), initial)
+  }
+  await fs.unlink(c.userFile)
+  await handlers.unlink()
+  await assert.rejects(fs.stat(c.userFile), { code: "ENOENT" })
+  assert.equal(count, 0)
+  await write("config.yaml", '{"enabled":true}')
+  await handlers.add()
+  assert.equal(c.getPersona(), "新人设")
+  assert.equal((await c.load()).enabled, true)
+  assert.equal(count, 1)
+  await c.close(broken)
+  assert.equal(closed, 0)
+  reads = 0
+  await Promise.all([handlers.change(), handlers.change()])
+  assert.equal(reads, 6)
+  assert.equal(count, 3)
+  await c.close(observe)
+  assert.equal(closed, 1)
+})

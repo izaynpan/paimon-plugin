@@ -524,3 +524,26 @@ test('运行时无需点名唤醒分析；面板单图不变；分析不进入�
     assert.equal(seen.length, 1); assert.equal(s.calls.at(-1).capability.id, 'gs.panel.show')
   } finally { await runtime.dispose() }
 })
+
+test('同时聊到多个游戏不唤醒面板功能，明确分析多个游戏的面板才澄清', async t => {
+  const { cfg, commands, analysis } = setup()
+  const runtime = new PaimonRuntime({ config: { load: async () => cfg }, commandRouter: commands, buildAnalysis: analysis })
+  t.after(() => runtime.dispose())
+  cfg.conversation.selectiveGroupReply = true
+  for (const text of ['今晚玩原神还是星铁？', '我原神星铁都玩', '原神和绝区零哪个更好玩？', '评价一下原神和星铁']) {
+    assert.equal(await runtime.handleEvent(event(text)), false)
+    assert.equal(runtime.buffer.sessions.size, 0)
+  }
+  assert.ok((await analysis.request(event('分析我的原神和星铁面板'), cfg)).hint)
+})
+
+test('双水只比较明确的生命门槛，区分严格超过与达到', () => {
+  const calculate = question => calculateBuildFacts(calculationFacts(), { kind: 'calculation', question })
+  assert.equal(calculate('双水生命能超过4万吗').reachesThreshold, false)
+  assert.equal(calculate('双水生命能达到4万吗').reachesThreshold, true)
+  const result = calculate('芙宁娜有2命，双水生命能到5万吗')
+  assert.equal(result.threshold, 50000)
+  assert.equal(result.reachesThreshold, false)
+  assert.equal(calculate('双水生命有多少，暴击能到80%吗').threshold, null)
+  assert.equal(calculate('双水生命能到4万吗，生命能超过5万吗').threshold, null)
+})

@@ -487,3 +487,47 @@ test("跨session复用关联证据；网页过期但新近问题仍在时可生�
   await f.runtime.handleEvent(f.event("派蒙，刚才那队呢")); await f.runtime.buffer.flush("group:88")
   assert.equal(toolCalls, 2); assert.equal(calls, 5)
 })
+
+test("常规读取不遍历无关聊天，定期清理仍覆盖所有过期记录", async () => {
+  let now = epoch
+  const store = new RecentContextStore({ file: null, now: () => now })
+  const cfg = config()
+  await store.record(cfg, record())
+  await store.record(cfg, record(now, { session: session("other", "group:99") }))
+  const other = store.chats.get("group:99")
+  let reads = 0
+  store.chats.set("group:99", new Proxy(other, { get(obj, key) { reads++; return obj[key] } }))
+  assert.equal((await select(store, cfg)).batches.length, 1)
+  assert.equal(reads, 0)
+  now += day
+  await store.configure(cfg)
+  assert.equal(store.chats.size, 0)
+})
+
+test("搜索缓存有效期内重复读取不序列化全表，相同证据只写一次", async () => {
+  const cfg = config()
+  cfg.webSearch.enabled = cfg.conversation.recentContext.persist = true
+  const service = new WebSearchService({ cacheFile: null, budgetFile: null, now: () => epoch })
+  let saves = 0, scans = 0
+  service.file.save = async () => { saves++; return true }
+  const entries = service.cacheEntries.bind(service)
+  service.cacheEntries = () => { scans++; return entries() }
+  const context = { revision: "rev", sources: [{ id: "w1", url: "https://example.com/a",
+    content: "公开证据", fetchedAt: new Date(epoch).toISOString() }] }
+  const key = await service.saveEvidence(context, cfg)
+  assert.ok(key)
+  const baseline = [saves, scans]
+  assert.equal(await service.saveEvidence(context, cfg), key)
+  assert.ok(await service.readEvidence([key], cfg))
+  assert.deepEqual([saves, scans], baseline)
+})
+
+test("尚未写入的缓存快照只保存最后一份，最后关闭持久化时删除旧文件", async t => {
+  const file = await tempFile(t)
+  const cache = new CacheFile(file)
+  const obsolete = [{ toJSON() { throw Error("旧快照不应序列化") } }]
+  assert.deepEqual(await Promise.all([cache.save(obsolete, true), cache.save(["最新"], true)]), [true, true])
+  assert.deepEqual(await cache.read(), ["最新"])
+  assert.deepEqual(await Promise.all([cache.save(obsolete, true), cache.save([], false)]), [true, true])
+  await nonexistent(file)
+})

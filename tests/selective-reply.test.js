@@ -397,6 +397,8 @@ test("API异常不伪装成沉默；没有成功发送时不刷新选择性会�
   const clock = fakeClock()
   f.runtime.buffer.dispose()
   f.runtime.buffer = new ConversationBuffer({ ...clock, onReplyBatch: input => f.runtime.replyBatch(input) })
+  // 手动在第 60 秒触发本批，单独验证失败不续窗口。
+  f.cfg.conversation.maxDebounceMs = 100000
   f.runtime.client.complete = async () => { throw new Error("mock transport error") }
   try {
     await f.runtime.handleEvent(f.event("派蒙", { reply: async () => false }))
