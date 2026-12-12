@@ -43,31 +43,33 @@ test("外部取消中断聊天请求且不重试", async () => {
   assert.equal(calls, 1)
 })
 
-test("发送非流式 flash JSON 请求并解析响应", async () => {
-  let captured
-  const client = new DeepSeekClient({
-    fetchImpl: async (url, options) => {
-      captured = { url, options, body: JSON.parse(options.body) }
-      return response(200, {
-        choices: [{ message: { content: '{"reply":"你好","emotion":"happy"}' } }],
-        usage: { total_tokens: 10 },
-      })
-    },
+for (const [label, overrides] of [["默认配置", {}], ["直接传入旧 stream 开关", { stream: true }]]) {
+  test(label + "下发送非流式 flash JSON 请求并解析响应", async () => {
+    let captured
+    const client = new DeepSeekClient({
+      fetchImpl: async (url, options) => {
+        captured = { url, options, body: JSON.parse(options.body) }
+        return response(200, {
+          choices: [{ message: { content: '{"reply":"你好","emotion":"happy"}' } }],
+          usage: { total_tokens: 10 },
+        })
+      },
+    })
+    const result = await client.complete({
+      messages: [{ role: "user", content: "你好" }],
+      json: true,
+      config: config(overrides),
+    })
+    assert.equal(captured.url, "https://api.deepseek.com/chat/completions")
+    assert.equal(captured.options.headers.Authorization, "Bearer secret-key")
+    assert.equal(captured.body.model, "deepseek-flash")
+    assert.equal(captured.body.stream, false)
+    assert.deepEqual(captured.body.thinking, { type: "disabled" })
+    assert.deepEqual(captured.body.response_format, { type: "json_object" })
+    assert.equal(captured.body.temperature, 0.8)
+    assert.equal(result.data.reply, "你好")
   })
-  const result = await client.complete({
-    messages: [{ role: "user", content: "你好" }],
-    json: true,
-    config: config(),
-  })
-  assert.equal(captured.url, "https://api.deepseek.com/chat/completions")
-  assert.equal(captured.options.headers.Authorization, "Bearer secret-key")
-  assert.equal(captured.body.model, "deepseek-flash")
-  assert.equal(captured.body.stream, false)
-  assert.deepEqual(captured.body.thinking, { type: "disabled" })
-  assert.deepEqual(captured.body.response_format, { type: "json_object" })
-  assert.equal(captured.body.temperature, 0.8)
-  assert.equal(result.data.reply, "你好")
-})
+}
 
 test("429 只按配置有限重试", async () => {
   let calls = 0

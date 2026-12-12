@@ -1,8 +1,10 @@
 # paimon-plugin 对话机器人实现方案
 
+2026-12-13 维护入口。当前模块分工见[第 4 节](#当前聊天运行时分工)，配置以[默认模板](../config/default.yaml)和[旧配置迁移](../README.md#旧配置迁移)为准。第 0 节的测试和各专题的部署说明按记录日期理解。核对运行实例时需另查实际提交、配置和已加载代码。
+
 2026-12-12 稳定性修复涉及配置和指令隔离、连续会话限量、回执、跨群记忆与缓存。生效范围及配置见 [README](../README.md#连续群聊与发送确认)。下文早期方案与本次说明冲突时按本次实现核对。
 
-2026-12-12 新增可选图片理解，见第 9.10 节与 [README](../README.md#图片理解)。默认关闭，下文第一版纯文字范围保留为历史记录。
+2026-12-12 新增可选图片理解，见第 9.10 节与 [README](../README.md#图片理解)。默认关闭。
 
 2026-11-21 已接入[提瓦特大学战斗机制知识库](../README.md#提瓦特大学战斗机制知识库)。《高等元素论》和《伤害乘区论》按章节进入独立集合，沿用本地快照、查询预算、补查及引用展示。
 
@@ -29,7 +31,7 @@
 
 已实现（2026-10-18）：[近期会话衔接与搜索缓存](RECENT_CONTEXT_PLAN.md)。`conversation.recentContext` 默认关闭，启用后近期问答与搜索证据共用 24 小时保留期，默认本地文件持久化，可跨每日软件重启恢复未过期资料。独立于长期记忆，不延长原 90 秒活跃触发窗口；引用使用安全单条查询和成功回复 ID 映射。实际配置与限制见 README；未推送、部署或真实联调。
 
-## 0. 实现进度（2026-06-20）
+## 0. 实现进度与历史记录
 
 ### 已实现
 
@@ -56,7 +58,7 @@
 - [x] 派蒙人设：config/persona.md 可独立调整。
 - [x] 人设自然表达调整（2026-10-12）：默认直接回应、闲聊说完即止，减少语气词开场及轮换口癖，不强行转向食物，不重复无人接的梗；本次仅修改人设，实际模型效果待对话验证。
 - [x] DeepSeek 客户端：deepseek-flash、非流式、JSON Output、thinking disabled、超时、错误分类与有限重试。
-- [x] 文本与触发过滤：只处理文本；群聊支持 at/昵称初始触发；私聊兜底触发；忽略 #、＃、*、% 命令前缀。
+- [x] 普通聊天默认处理文本，可选图片理解。群聊支持 @ 和昵称，私聊按配置兜底。指令另走独立路由。
 - [x] 群聊/私聊 session：群级或用户级 key、3 秒回复批次防抖、默认 90 秒活跃窗口（2026-10-12 调整）。
 - [x] 同一 session 串行回复：回复期间的新消息进入下一批，不并发调用聊天 API。
 - [x] 先发内容后呼唤（2026-10-13）：已用按需查询协议历史替换前置内存缓存，仅启用已核对的 TRSS OneBotv11 + NapCat 安全路径；同群同用户此前 30 秒内最多 3 条文本，与点名/@ 合为一批，保留纯 @ 修复。详见 9.8，尚未部署。
@@ -66,14 +68,16 @@
 - [x] 询问无人接话时可选主动补话（2026-10-15）：同次聊天判断真实询问/旧问题状态，默认 30 秒到期独立判断是否补一句；每问题一次、成功后同会话 3 分钟冷却，同 session 串行，处理无关消息/并发新消息/撤权，补话排除长期记忆。默认关闭，详见 9.9，尚未部署。
 - [x] 自然分段回复：首条及跨 API 批次共用会话发送时钟、阅读与后条长度间隔、不再用整轮预算压缩、不限条数、保留内部标点、说明与追问分段、连续问句合并、结构保护及失败重试（2026-10-14 更新，本次跨轮节奏尚未部署）。
 - [x] 用户长期记忆：每个 QQ 用户独立 JSON、用户级 Promise 队列、临时文件加 rename 原子写入。
-- [x] session 结束记忆评估：校验参与用户与返回结构，只更新合法用户；失败时保留旧记忆并保存 session、旧记忆和错误材料。
-- [x] 表情包：按模型情绪、配置概率和本地映射发送；限制资源路径在插件目录内。
-- [x] 知识库扩展接口：knowledge-provider 已接入主链路；2026-10-25 已实现本地《日月全事》检索，关闭时才返回空上下文。
+- [x] session 结束记忆评估：校验参与用户与返回结构，只更新合法用户；评估失败时保留旧记忆，按开关保存限量评估材料。
+- [x] 表情包支持默认语境选图和旧情绪映射，见第 14 节。
+- [x] 本地知识库支持《日月全事》、角色资料和提瓦特大学战斗机制。实际可用范围取决于开关与快照。
 - [x] 错误与敏感信息处理：401/402 静默面向普通用户、429/500/503 有限重试、不记录完整 API key。
 - [x] DeepSeek JSONL 调试日志：记录请求、响应、usage、错误、实际分段回复和记忆评估结果；支持脱敏、正文开关与轮转。
 - [x] README、默认配置、运行数据忽略规则和单进程测试入口。
 
 ### 验证状态
+
+- [x] 2026-12-13 清理无效配置后，Windows 本地 `node tests/run-tests.js` 通过 532/532。新增 5 项，覆盖发行模板、旧配置冷启动和重载、非流式请求、重启后归档与会话边界、关闭失败留档。对比清理前后的 YAML，除移除三项外，其余 130 个叶字段值一致。未进行真实 API、QQ 或部署验证。
 
 - [x] 2026-12-13 Windows 本地 4A 拆分后运行 `node tests/run-tests.js`，527/527 通过。新增 5 项，覆盖实体复用与执行前重查、同作者多条请求、指令和养成准入、在途权限变化、直接指令与聊天及异常处理顺序。12 个改动的 JS 文件通过语法检查。使用模拟依赖，未进行真实 QQ、收费 API 或生产性能验证。
 
@@ -90,13 +94,15 @@
 - [x] 2026-10-13 通过服务器 NapCat 4.18.1 管理端调用 get_group_msg_history 验证成功：无锚点及带 message_seq 均返回 20 条，含 time/user_id/message_id/message 文本；定位结果包含锚点本身、不包含其后的消息，后续三次查询约 7～25ms。这验证了协议动作，不等于已验证 Yunzai 内完整调用链、跨页行为或接口故障时的安全性。
 - [ ] Arch Linux 上的真实 DeepSeek API、私聊、群聊和 QQ 协议冒烟测试；待运行实例方便维护时执行。
 
-### 第一版明确未实现
+### 尚未提供的能力
 
 - [ ] 向量数据库/语义重排；2026-10-25 已实现基于本地词法检索的 RAG，详见知识库专题。
 - [ ] 复杂情绪识别；当前使用模型返回的有限情绪标签。
-- [ ] 活跃 session 跨进程恢复；当前默认只保存在内存中。
+- [ ] 活跃 session 跨进程恢复；活跃会话只保存在内存中，近期归档不能恢复活跃窗口。
 
-### 后续待办（2026-10-13 更新）
+### 历史验收清单（2026-10-13）
+
+以下保留当时的验收范围，当前线上状态另行核对。
 
 - [x] 允许派蒙适时不回复首版：conversation.selectiveGroupReply 默认 false，仅群聊，保留既有触发边界；协议、上下文、日志与测试已接入。
 - [x] 按需历史查询替换本地 pre-trigger-buffer 原型；保留纯 @ 修复，接入范围过滤、有限分页、串行初始化、安全超时、脱敏日志及离线测试。
@@ -105,53 +111,28 @@
 
 ## 1. 目标与边界
 
-### 目标
+### 当前目标
 
-- 群聊触发：消息文本中包含配置的机器人昵称，或消息 at 机器人。
-- 私聊触发：在未被其他插件捕获的情况下，所有文本消息触发。
-- 只处理文本；暂时忽略图片、视频、语音、文件等非文本内容。
-- 每个 QQ 用户独立记忆，只维护用户记忆，不需要群记忆。
-- 群聊采用群级 session：只要某个群内有人触发机器人，该群进入活跃 session；后续该群内未被其他插件捕获的非指令类文本消息都进入当前 session。
-- 私聊采用用户级 session：私聊中未被其他插件捕获的非指令类文本消息进入该用户的私聊 session。
-- session 内使用 3 秒防抖：短时间内连续进入 session 的多条消息合并为一个回复批次，一次性发给 DeepSeek 生成回复。
-- 机器人每次完成回复后，当前 session 默认进入 90 秒活跃窗口；90 秒内有新消息进入则继续该 session；90 秒内没有新消息进入则认为该 session 结束。
-- 记忆评估与可选更新发生在完整 session 结束后。
-- session 结束后，将整个 session 发给 `deepseek-flash` 做记忆评估；如果其中包含某些用户的长期记忆价值信息，则只更新对应用户的本地记忆 JSON。
-- 回复调用 DeepSeek API。
-- 回复可以拆成多句，按间隔依次发送，让回复节奏更自然；不模拟“正在输入”。
-- 支持可配置人设性格。
-- 预留表情包能力：本地存放一些表情包，在聊天情绪合适时偶尔发送。
-- 为后续知识库需求预留扩展位置。
+- 以派蒙人设处理普通群聊与私聊。默认处理文本，可选图片理解。触发规则、独立面板请求和指令路由见第 8 节。
+- 同群共用会话，私聊按用户区分。默认防抖 3 秒，活跃窗口 90 秒。连续消息、合法沉默、补话和在途批次的处理见第 9 节。
+- 短期上下文、近期归档和长期记忆独立管理。会话结束后只评估限量的合格材料，按用户更新记忆。
+- 普通聊天支持本地资料、按需联网、自然分段和表情。指令能力、游戏面板分析、公告推送与截图管理各有独立开关。
 
-### 非目标
+### 功能边界
 
-- 不修改 `lib/`、`config/`、`plugins/system`、`plugins/adapter` 等框架或已有插件。
-- 不接管群聊中 session 开始前的普通闲聊；只有群聊被 at 或昵称触发后，才开始收集该群后续非指令类文本消息。
-- 不保存未触发、未进入 session 的普通群聊消息。
-- 暂不做图片理解、语音识别、视频理解。
-- 暂不引入向量数据库；本地 Markdown 检索增强回答已于2026-10-25实现。
-- 第一版不做复杂情绪识别，表情包只按简单规则或模型输出意图触发。
+- 派蒙功能集中在插件内，不改动框架和其他插件文件。事件接纳、指令转交及特定渲染功能仍依赖宿主接口。
+- 不常驻缓存未触发的群聊正文。点名或 @ 时可按需补查协议历史。补入资料不能授权执行指令。
+- 不做语音识别或视频理解。当前本地知识检索不使用向量数据库。
 
 ## 2. 关键框架约束
 
-框架的插件处理逻辑是按 `priority` 从小到大执行，某个 `rule` 命中后通常会 `return`，后续插件不会再处理该消息。
+框架按优先级数值从小到大处理消息。规则返回 `false` 时继续匹配，高优先级插件已处理并终止分发时，派蒙聊天不会收到该事件。指令观察、纠错和普通聊天是不同入口，见第 5 节。
 
-因此私聊“未被其他插件捕获的情况下所有消息触发”的可行实现是：
-
-- paimon 插件使用很低优先级，例如 `priority: 99999`。
-- 配置一个 catch-all 规则，例如 `reg: ""`。
-- 如果其他插件先捕获了该私聊消息，paimon 插件不会被执行。
-- 如果没有其他插件捕获，paimon 插件最后收到消息并自行判断是否进入对话 session。
-
-群聊触发也会受这个规则影响：如果某条群消息先被更高优先级插件捕获，paimon 插件不会处理。这符合“不改框架”的前提，也能避免抢已有命令。
-
-群聊活跃 session 内“所有未被其他插件捕获的非指令文本消息都进入 session”的前提也是：该消息能被 paimon 插件收到。如果更高优先级插件已经处理并终止流程，paimon 插件不会感知该消息。
-
-另一个限制：框架在进入插件规则前会计算 `e.only_reply_at`。如果某个群配置了 `onlyReplyAt: 1` 且消息没有 at 机器人、没有匹配框架层的 `botAlias`，消息可能在插件前被过滤。默认配置 `onlyReplyAt: 0` 时不受影响。后续实现时可以在文档里提醒：如果希望“昵称任意位置触发”在严格 onlyReplyAt 群里也生效，需要把该昵称同时加入群配置 `botAlias`，或者保持 `onlyReplyAt: 0`。
+群配置 `onlyReplyAt` 可能在规则执行前过滤消息。排查“点名不回应”时，先检查框架的 @ 判断和 `botAlias`，再检查派蒙的昵称、群白名单和会话状态。插件的昵称匹配无法绕过框架过滤。
 
 ## 3. DeepSeek API 依据
 
-依据同目录的 [DeepSeek API 中文参考](deepseek_api_docs_zh_cn.md)：
+以下记录原设计采用的接口假设，来源是[DeepSeek API 中文参考](deepseek_api_docs_zh_cn.md)。可用模型和参数可能变化，涉及最新接口时需另行核对。
 
 - OpenAI 格式 base URL：`https://api.deepseek.com`
 - 对话接口：`POST /chat/completions`
@@ -159,13 +140,13 @@
 - 请求体必须包含：
   - `model`
   - `messages`
-- 当前可选模型：`deepseek-flash`、`deepseek-v4-pro`
+- 设计时记录的模型包括 `deepseek-flash`、`deepseek-v4-pro`
 - 推荐 Flash 模型名为 `deepseek-flash`，对应 DeepSeek-V4.1-Flash；旧名称不作为默认配置。
 - API 是无状态的，多轮上下文需要客户端自行拼接。
 - JSON 输出可用 `response_format: { "type": "json_object" }`，但仍需要在 prompt 中明确要求输出 JSON。
 - 思考模式默认 enabled；思考模式下 `temperature` 不生效，`top_p` 仅在思考模式下生效（0.95–1.0）。普通聊天与 session 记忆评估默认设置 `thinking: { "type": "disabled" }`，便于控制风格与成本。
 
-默认模型：所有普通聊天、session 记忆评估、后续知识库辅助需求，第一版统一使用 `deepseek-flash`。
+插件普通聊天和会话记忆评估的默认模型都是 `deepseek-flash`，可分别通过 `deepseek.model` 和 `memory.evaluationModel` 设置。
 
 ## 4. 推荐目录结构
 
@@ -184,207 +165,40 @@
 
 每个批次独立保存配置快照、事件、发送节奏和任务引用。生成请求和解释模型结果使用同一份配置，发出消息前仍按最新权限复核。指令能力白名单、参数、目标、会话归属及各功能的取消条件仍在原模块中判断。修改分流顺序时同时运行 `tests/runtime-integration.test.js` 与 `tests/command-routing.test.js`。
 
-### 早期目录规划
+### 配置和数据目录
 
-所有文件都放在 `plugins/paimon-plugin` 内。
+插件文件位于 `plugins/paimon-plugin/`。用户配置和运行数据不得提交。
 
-```text
-plugins/paimon-plugin/
-  docs/
-    IMPLEMENTATION_PLAN.md      当前方案文档
-    PROJECT_OVERVIEW.md         框架结构参考（源码路径相对 Miao-Yunzai 根目录）
-    deepseek_api_docs_zh_cn.md   DeepSeek API 中文参考
-  index.js                      插件加载入口，后续实现
-  apps/
-    chat.js                     聊天插件主类，后续实现
-  lib/
-    config.js                   插件内配置读取与热更新
-    deepseek.js                 DeepSeek HTTP 客户端
-    memory-store.js             用户记忆读写
-    memory-compressor.js        session 结束后的用户记忆评估与可选更新逻辑
-    trigger.js                  初始触发判断、文本清洗、命令忽略
-    conversation-buffer.js      群级/私聊 session 管理、3秒防抖、默认90秒活跃窗口
-    reply-splitter.js           回复拆句与顺序发送
-    reply-pacer.js              按会话统一首条/跨轮发送时钟与等待取消
-    prompt-builder.js           组装 system/user messages
-    sticker-provider.js         表情包选择与发送策略，第一版简单实现
-    knowledge-provider.js       知识库检索、结果归一化和超时
-  config/
-    default.yaml                默认配置模板
-    config.yaml                 用户实际配置，可被自动创建
-    persona.md                  人设性格配置
-    stickers.yaml               表情包元信息配置，可选
-  data/
-    memory/
-      users/
-        <user_id>.json          每个 QQ 用户一份长期记忆
-    runtime/
-      sessions/
-        <session_id>.json       未结束 session 临时快照，可选
-      failed-memory-evaluations/
-        <session_id>.json       记忆评估失败的 session 材料，可选
-    stickers/
-      happy/                    开心类表情包，可选
-      angry/                    生气/吐槽类表情包，可选
-      confused/                 疑惑类表情包，可选
-      comfort/                  安慰类表情包，可选
-    logs/
-      error.jsonl               插件级错误或 API 调用异常，可选
-```
-
-说明：
-
-- 不使用框架的 `config/default_config`，避免改框架配置。
-- 不使用 `lib/plugins/config.js` 的默认路径，因为它会写到根目录 `config/<name>.yaml`。本插件应把配置留在 `plugins/paimon-plugin/config`。
-- `data/memory/users` 只保存用户长期记忆和必要统计，避免混入当前 session 原文或失败重试材料。
-- `data/runtime/sessions` 和 `data/runtime/failed-memory-evaluations` 仅用于临时运行态数据或失败重试材料，session 正常结束并完成评估后应清理对应临时文件。
+| 路径 | 用途 |
+| --- | --- |
+| `config/default.yaml`、`config/config.yaml` | 默认模板和个人覆盖项。首次缺少个人文件时复制模板。 |
+| `config/persona.md`、`config/stickers.yaml` | 默认人设和旧情绪映射。语境选图使用 `stickers/` 原图及 `docs/stickers/catalog.json`。 |
+| `data/memory/users/` | 按 QQ 用户保存长期记忆和统计。 |
+| `data/runtime/failed-memory-evaluations/` | 按开关保存评估失败的材料，可能包含对话和旧记忆。 |
+| `data/recent-context/history.json`、`data/search-cache/public.json` | 可选的限期问答和公开搜索证据。不会恢复活跃计时器。 |
+| `data/logs/deepseek.jsonl` | 模型调试日志默认位置。正文与轮转开关见 [README](../README.md#deepseek-调试日志)。 |
 
 ## 5. 插件入口设计
 
-后续 `index.js` 可导出 `apps`，保持和 `genshin/index.js` 类似的批量入口形式：
+[index.js](../index.js) 通过 `apps` 导出以下入口。
 
-```js
-export { apps } from "./apps/chat.js"
-```
-
-或者第一版更简单：`index.js` 直接导出插件类。由于框架发现插件目录有 `index.js` 时只加载 `index.js`，建议固定使用 `index.js` 作为唯一入口，避免目录下其他工具文件被误认为插件加载。
-
-聊天插件主类建议：
-
-- `name: "派蒙聊天"`
-- `event: "message"`
-- `priority: 99999`
-- `rule: [{ reg: "", fnc: "chat", log: false }]`
-
-方法 `chat(e)` 内部自行判断：
-
-- 是否文本消息。
-- 是否需要忽略机器人自身、空消息、纯图片等。
-- 是否为需要忽略的命令前缀消息。
-- 是否已有 API key。
-- 私聊：是否允许私聊触发，或是否已有私聊 session。
-- 群聊：是否满足初始触发，或该群是否已有活跃 session。
-- 是否进入当前 session 的 3 秒防抖缓冲区。
-
-未触发、且当前没有活跃 session 时返回 `false`，让框架继续尝试更低优先级插件。进入 paimon 对话 session 后返回 `true`，避免同一消息被其他 catch-all 插件重复处理。
-
-注意：进入 session 不代表立即回复。真正调用 DeepSeek 的时机由 `conversation-buffer.js` 的 3 秒防抖定时器决定。
+- [apps/commands.js](../apps/commands.js) 注册指令观察和纠错。观察优先级为 -100000，纠错为 99998。配置不可读时观察阶段放行原指令。
+- [apps/chat.js](../apps/chat.js) 以 99999 的优先级兜底，将消息交给 `PaimonRuntime.handleEvent`。普通聊天未接纳时返回 `false`，已接纳时通常返回 `true` 并排队处理。
+- [apps/news.js](../apps/news.js) 注册独立的推送定时任务。[apps/resources.js](../apps/resources.js) 管理可选截图限制。二者不依赖聊天总开关。
 
 ## 6. 配置设计
 
 2026-12-12 实现。聊天与公告通过同一个配置管理器订阅变更，各自注销，最后一个订阅者退出才关闭监听器。连续强制重读串行执行。先解析 YAML 并核对配置分组、列表、布尔开关，再读人设和表情映射。整组成功后替换。失败沿用旧配置，不把可能含密钥的 YAML 行写入重载告警。资源管理仍按启动时配置工作。
 
-`plugins/paimon-plugin/config/default.yaml` 建议结构：
+### 配置与迁移
 
-```yaml
-enabled: true
+[默认模板](../config/default.yaml) 是可用选项和默认值的维护入口。个人配置按分组深合并，数组整项替换。聊天凭据依次取 `deepseek.apiKeyEnv` 指向的非空环境变量（默认 `DEEPSEEK_API_KEY`）和合并后的 `deepseek.apiKey`。
 
-trigger:
-  nicknames:
-    - 派蒙
-    - 派大王
-  stripTriggerName: false
-  privateTrigger: true
-  groupMentionTrigger: true
-  groupNicknameTrigger: true
-  ignoreBotSelf: true
-  ignoreCommandPrefixes:
-    - "#"
-    - "＃"
-    - "*"
-    - "%"
+2026-12-13 移除三个无效默认字段。冷启动和热重载均在内存中忽略 `deepseek.stream`、`memory.updateMode` 和 `runtime.persistActiveSessions`，不回写旧个人文件。请求固定非流式，记忆评估在会话结束后执行，未结束会话不跨重启恢复。早期文档中的会话键不可配置。迁移说明见 [README](../README.md#旧配置迁移)。
 
-conversation:
-  selectiveGroupReply: false
-  unansweredFollowUp:
-    enabled: false
-    waitMs: 30000
-    cooldownMs: 180000
-  debounceMs: 3000
-  activeWindowMs: 90000
-  groupSessionKey: group
-  privateSessionKey: user
-  collectAllNonCommandInActiveGroupSession: true
-  collectPrivateFollowupWithoutTrigger: true
-
-deepseek:
-  apiKey: ""
-  apiKeyEnv: DEEPSEEK_API_KEY
-  baseUrl: https://api.deepseek.com
-  model: deepseek-flash
-  timeoutMs: 60000
-  maxTokens: 1200
-  temperature: 0.8
-  thinking:
-    type: disabled
-  stream: false
-
-memory:
-  enabled: true
-  updateMode: session_end_evaluate
-  evaluationModel: deepseek-flash
-  evaluationMaxTokens: 1600
-  evaluationTemperature: 0.2
-  userMemoryEnabled: true
-  maxParticipantMemoriesForPrompt: 8
-  maxMemoryCharsForPrompt: 2500
-  maxSessionMessagesForEvaluation: 100
-  maxSessionCharsForEvaluation: 12000
-
-runtime:
-  persistActiveSessions: false
-  saveFailedMemoryEvaluations: true
-  maxFailedMemoryEvaluationFiles: 20
-
-reply:
-  split: true
-  minDelayMs: 4000
-  maxDelayMs: 24000
-  baseDelayMs: 1200
-  typingMsPerChar: 340
-  readingMsPerChar: 360
-  delayJitter: 0.1
-  minSegmentLength: 6
-  maxSegmentLength: 180
-  keepCodeBlockTogether: true
-
-persona:
-  file: persona.md
-
-stickers:
-  enabled: true
-  mode: contextual
-  configFile: stickers.yaml
-  probability: 0.12
-  sendAfterText: true
-  selectionTimeoutMs: 8000
-
-knowledge:
-  enabled: false
-  provider: none
-```
-
-API key 读取优先级建议：
-
-1. 环境变量 `DEEPSEEK_API_KEY`
-2. `config/config.yaml` 中的 `deepseek.apiKey`
-
-这样既支持部署环境注入密钥，也支持本地直接配置。
-
-配置说明：
-
-- `conversation.debounceMs`：session 内 3 秒没有新消息后，将这段时间内收集到的消息合并为一个回复批次。
-- `conversation.activeWindowMs`：默认 90000 毫秒，机器人回复后 90 秒内，如果 session 有新消息进入，则继续该 session；如果 90 秒内没有新消息进入，则 session 结束。用户配置中的同名设置优先。
-- `conversation.groupSessionKey: group`：群聊 session 按 `group_id` 区分；同一个群的多人发言融入同一个 session。
-- `conversation.privateSessionKey: user`：私聊 session 按 `user_id` 区分。
-- `conversation.collectAllNonCommandInActiveGroupSession: true`：群聊 session 一旦开始，该群内所有能被 paimon 插件收到的非指令类文本消息都进入当前 session。
-- `memory.updateMode: session_end_evaluate`：完整 session 结束后才调用记忆评估接口。
-- `memory.maxParticipantMemoriesForPrompt`：群聊回复时最多加载多少个参与用户的长期记忆摘要，避免 prompt 过长。
-- `memory.maxSessionMessagesForEvaluation`、`memory.maxSessionCharsForEvaluation`：控制 session 结束后送入记忆评估的材料上限。
-- `runtime.persistActiveSessions`：是否把未结束 session 临时快照保存到 `data/runtime/sessions`，第一版默认关闭，仅使用内存。
-- `runtime.saveFailedMemoryEvaluations`：记忆评估失败时，是否把完整 session 材料保存到 `data/runtime/failed-memory-evaluations`，避免污染用户记忆 JSON。
-- `runtime.maxFailedMemoryEvaluationFiles`：失败评估材料最多保留的文件数，避免运行态目录无限增长。
-- `stickers.probability`：表情包触发概率，只在情绪和场景合适时参与判断，不是每次固定发送。
+- 会话限量和计时见第 9 节。近期归档另查[近期会话方案](RECENT_CONTEXT_PLAN.md)。
+- 评估材料上限与参与者范围见第 10 节。失败留档默认开启，`runtime.maxFailedMemoryEvaluationFiles` 默认 20，独立于日志正文开关。
+- 回复拆分、攻略固定等待与表情见第 13～14 节。知识库默认关闭，`knowledge.provider` 默认 `genshin-lore`，旧个人配置中的 `none` 会阻止检索。
 
 ## 7. 人设设计
 
@@ -400,17 +214,13 @@ API key 读取优先级建议：
 
 ## 8. 触发判断
 
-只从文本消息段提取文本：
-
-- 遍历 `e.message`。
-- 只拼接 `type === "text"` 的段。
-- 无文本则不触发，也不保存。
+[trigger.js](../lib/trigger.js) 从消息段提取文字和对其他人的 @，缺少消息段数组时回退到 `e.msg`。单独 @机器人可触发。开启 `vision.enabled` 后纯图片也可作为消息内容，仍须通过会话触发和白名单检查。
 
 ### 8.1 命令忽略
 
 在判断触发和进入 session 之前，先处理命令忽略。
 
-文本去除首尾空格后，如果以以下前缀开头，则不进入 paimon 对话 session：
+普通聊天按 `trigger.ignoreCommandPrefixes` 排除命令。默认前缀如下。
 
 - `#`
 - `＃`
@@ -423,7 +233,7 @@ API key 读取优先级建议：
 - 被忽略的命令消息不进入聊天 prompt。
 - 被忽略的命令消息不参与 session 记忆评估。
 - 被忽略的命令消息不刷新活跃窗口（默认 90 秒）。
-- 后续如果要做“用户输错指令时给知识库指引”，再新增 command-helper 或 knowledge-command-guide 模块，不混入普通聊天逻辑。
+- 独立的指令观察和纠错见[路由方案](COMMAND_ROUTING_PLAN.md)。纠错不直接执行错误指令。
 
 ### 8.2 初始触发
 
@@ -436,32 +246,29 @@ API key 读取优先级建议：
 群聊：
 
 - `e.isGroup === true`
-- 当前群没有活跃 session 时，满足任一条件即为初始触发：
-  - `e.atBot === true`
-  - 文本任意位置包含任一 `trigger.nicknames`
+- 首次普通聊天需通过群白名单并满足已开启的 @ 或昵称触发。@ 检查 `e.atBot` 和指向自身的消息段，昵称允许在任意位置出现。
+- 已确认的独立面板请求可单独触发。开启看图后，附图或明确询问引用截图时优先走读图路径，详见第 9.10 节。
 
-触发文本清洗：
+触发文本清洗时保留对其他群友的 @，不把 @机器人自身当作正文。
 
-- 去掉 at 机器人产生的空白。at转成昵称。
 - 如果 `stripTriggerName` 开启，从初始触发消息中移除触发昵称。默认不移除。
 
 ### 8.3 session 内消息收集
 
 群聊：
 
-- 只要某个群已经有活跃 session，后续该群内所有能被 paimon 插件收到的非指令类文本消息都进入当前 session。
-- 不要求后续消息继续 at 机器人或包含机器人昵称。
+- 活跃期内默认接纳普通续话，仍受白名单和批次容量限制。`conversation.collectAllNonCommandInActiveGroupSession` 关闭时普通群聊仍需 @ 或昵称触发。
 - 如果其他插件先捕获并终止了某条消息，paimon 插件不会收到，该消息也不会进入 session。
 
 私聊：
 
-- 私聊通常所有未被其他插件捕获的非指令文本消息都会触发或继续当前私聊 session。
+- 初次触发由 `trigger.privateTrigger` 控制，活跃期续话由 `conversation.collectPrivateFollowupWithoutTrigger` 控制。
 
 ## 9. session 缓冲与活跃窗口
 
 2026-12-12 实现。两种聊天模式均取最后一条防抖期限、首条入队后最大等待期限、窗口截止时间中的最早值。待处理条数和总文本长度都受限，历史补入先为当前消息留出空间。活跃批次滚动淘汰，关联的参与者随之清理，累计批次序号独立递增，供看图追问、补话定位和日志使用。记忆材料只保存早期合格消息与实际回复，单独控制条数和字符，不随普通快照反复复制。
 
-- `reply batch`：一次机器人回复对应的消息批次。session 内 3 秒没有新消息后，将这段时间收集到的消息合并为一个 reply batch，调用 DeepSeek 回复一次。
+- `reply batch` 是同一次处理的消息集合。一般在最后一条进入队列 3 秒后处理，达到上限则提前调度。直接指令可能不调用聊天模型。
 - `session`：一次完整连续对话。群聊中从某个群被初始触发开始，到该群活跃窗口结束为止；私聊中从用户触发开始，到该私聊活跃窗口结束为止。窗口默认 90 秒。
 
 记忆评估以 session 为单位，而不是以 reply batch 为单位。
@@ -488,6 +295,8 @@ const sessionKey = e.isGroup
 
 ### 9.2 session 结构
 
+下面只列出部分字段。
+
 ```js
 {
   sessionKey: "",
@@ -506,6 +315,8 @@ const sessionKey = e.isGroup
   pendingMessages: [],
   replyBatchTimer: null,
 
+  pendingChars: 0,
+  completedBatches: 0,
   sessionBatches: [],
   sessionEndTimer: null,
 
@@ -516,18 +327,13 @@ const sessionKey = e.isGroup
 }
 ```
 
-`pendingMessages` 保存当前即将形成 reply batch 的消息：
-
-`sessionBatches` 保存当前完整 session 内已经发生的用户消息批次与机器人回复：
+`pendingMessages` 保存待处理消息，`sessionBatches` 滚动保存最近批次，`completedBatches` 单独累计已完成批次。记忆评估材料独立限量，不随普通上下文淘汰。
 
 ### 9.3 收集规则
 
-- 群聊中，初始触发消息创建 `group:<group_id>` session。
-- 群聊 session 存在期间，该群内所有能被 paimon 插件收到的非指令文本消息都进入当前 session。
-- 私聊中，非指令文本消息创建或继续 `private:user:<user_id>` session。
-- 每收到一条进入 session 的新消息，加入 `pendingMessages`。
-- 每收到一条新消息，清除旧的 `replyBatchTimer`，重新设置 3 秒 timer。
-- 3 秒内没有新消息时，将 `pendingMessages` 合并为一个 reply batch 并调用大模型。
+- 先按第 8 节检查接纳条件。排队消息默认最多 64 条、正文总长度 16000 个 JS 字符串长度单位，超出剩余容量的新消息整条跳过并告警。可选触发前历史先给本批实际消息留出空间。
+- 空闲时按最后一条的防抖、首条入队后的最长等待（默认 12 秒）、活跃窗口截止时间中的最早值调度。满批立即安排处理，等待上一批结束的时间另计。
+- 具体字段和可配置上限见 [README](../README.md#连续群聊与发送确认)。
 
 ### 9.4 reply batch 合并格式
 
@@ -554,36 +360,13 @@ const sessionKey = e.isGroup
 
 ### 9.5 活跃窗口与 session 结束
 
-下述为默认关闭主动沉默时的流程；开启后的截止时间约束见 9.7。
+取出本批待处理消息时清空对应队列和长度计数。实际发言成功时更新 `lastReplyAt`，成功发言或合法沉默后重新计算活跃窗口。无成功发送且未合法沉默的批次不续期。失败批次即使发出兜底，也不进入记忆评估。
 
-机器人完成一次 reply batch 回复后：
-
-1. 将该 reply batch 的用户消息和机器人回复追加到 `session.sessionBatches`。
-2. 清空 `pendingMessages`。
-3. 记录 `lastReplyAt = Date.now()`。
-4. 设置 `sessionEndTimer = activeWindowMs`。
-
-如果活跃窗口内（默认 90 秒）有新消息进入该 session：
-
-- 清除 `sessionEndTimer`。
-- 新消息进入 `pendingMessages`。
-- 继续 3 秒防抖，形成下一个 reply batch。
-
-如果活跃窗口内（默认 90 秒）没有新消息进入该 session：
-
-- 认为完整 session 结束。
-- 调用 session 级记忆评估。
-- 按评估结果更新参与用户的用户记忆。
+到期后不再接纳普通群聊续话。已接纳的批次可串行收尾，无待处理或在途批次后结束会话。明确触发可重开窗口。结束时按第 10 节判断是否评估记忆。
 
 ### 9.6 回复中收到新消息
 
-如果 `isReplying === true` 时又有新消息进入 session：
-
-- 新消息仍然进入该 session。
-- 可以先放入 `pendingMessages`。
-- 不打断正在发送的回复。
-- 当前回复结束后，如果 `pendingMessages` 非空，再启动/刷新 3 秒防抖，形成下一次 reply batch。
-- 这样可以避免多个 DeepSeek 回复 API 在同一个 session 内并发执行，减少上下文错乱。
+已接纳的新消息进入下一批。上一批结束后按第 9.3 节重新调度，避免同一会话同时发起多个聊天请求。新消息可以取消尚未发送的语境表情或主动补话，新的明确面板请求会抑制同用户未发出的旧聊天回复。
 
 ### 9.7 群聊主动沉默（已实现，可选）
 
@@ -740,7 +523,7 @@ plugins/paimon-plugin/data/memory/users/<user_id>.json
 - `memory`：用户长期记忆文本。保存对未来对话有帮助的信息，例如用户偏好、长期项目、稳定约定、称呼偏好等。
 - `stats`：运行统计与调试字段，不直接作为长期记忆内容。
 
-如果 session 记忆评估失败，将完整 session 材料保存到：
+启用 `runtime.saveFailedMemoryEvaluations` 时，失败评估的限量材料保存在以下位置。
 
 ```text
 plugins/paimon-plugin/data/runtime/failed-memory-evaluations/<session_id>.json
@@ -748,7 +531,7 @@ plugins/paimon-plugin/data/runtime/failed-memory-evaluations/<session_id>.json
 
 ### 10.1 记忆更新策略
 
-记忆评估使用单独 API 调用，建议启用 JSON 模式：
+记忆评估单独调用模型，使用以下 JSON 输出参数。
 
 ```json
 {
@@ -756,13 +539,10 @@ plugins/paimon-plugin/data/runtime/failed-memory-evaluations/<session_id>.json
 }
 ```
 
-插件采用 `session_end_evaluate` 策略。
+会话结束后由 `memory.evaluationModel` 评估，默认使用 `deepseek-flash`。只有会话开始时已开启记忆、结束时仍获授权且存在合格材料，才会发起评估。只发送以下评估内容。
 
-完整 session 结束后，插件将以下内容发送给 `deepseek-flash`：
-
-- 当前 session 的完整 `sessionBatches`。
-- 当前 session 参与用户列表。
-- 每个参与用户当前旧用户记忆，其中主要使用 `memory` 字段。
+- 按时间从早到晚截取的有效聊天发言和已发送回复，排除失败、沉默、指令和主动补话。条数与正文长度受 `memory.maxSessionMessagesForEvaluation` 和 `memory.maxSessionCharsForEvaluation` 限制。
+- 进入评估材料的参与者、其旧记忆、会话场景和群号。只有这些用户可被更新。
 
 模型同时承担两个职责：
 
@@ -814,73 +594,25 @@ plugins/paimon-plugin/data/runtime/failed-memory-evaluations/<session_id>.json
 - `shouldUpdateMemory === true` 且 `newMemory` 是合法字符串：写回对应 `<user_id>.json` 的 `memory` 字段，并更新 `stats.memoryUpdateCount`、`stats.lastMemoryUpdatedAt`。
 - `shouldUpdateMemory === false`：不更新该用户长期记忆，只更新必要统计字段，例如 `stats.sessionCount`、`stats.replyBatchCount`、`stats.lastSeenAt`、`stats.lastMemoryEvaluatedAt`。
 - 如果模型返回了未参与当前 session 的用户更新，直接忽略。
-- JSON 解析失败、结构不合法或 API 失败：保留旧记忆，将完整 session 材料保存到 `data/runtime/failed-memory-evaluations/<session_id>.json`，供后续重试或人工排查。
+- 评估响应解析或校验失败时保留旧记忆。仅在 `runtime.saveFailedMemoryEvaluations` 开启时留档，详见第 16 节。
 
 ## 11. 消息处理流程
 
 ### 11.1 收消息阶段
 
-1. 插件收到事件 `e`。
-2. 提取文本，过滤非文本、机器人自身消息、空消息。
-3. 如果文本命中命令忽略前缀，返回 `false` 或静默忽略，不进入 session。
-4. 计算 `sessionKey`：
-   - 群聊：`group:<group_id>`
-   - 私聊：`private:user:<user_id>`
-5. 群聊：
-   - 如果当前群已有活跃 session，则该非指令文本消息直接进入 session。
-   - 如果当前群没有活跃 session，则判断是否 at 机器人或包含机器人昵称。
-   - 不满足初始触发则返回 `false`。
-6. 私聊：
-   - 如果 `privateTrigger` 开启，非指令文本消息进入私聊 session。
-   - 如果 `privateTrigger` 关闭，但已经有私聊 session，也可以继续该 session。
-7. 将消息加入对应 session 的 `pendingMessages`。
-8. 清除该 session 旧的 reply batch 防抖 timer。
-9. 重新设置 3 秒 timer。
-10. 立即返回 `true`。
+`handleEvent` 进入 `receiveMessage`，复核开关和任务状态，识别看图、面板与普通触发。通过权限与容量检查后，按需补查引用或历史，再去重入队。接纳规则见第 8、9 节。
 
 ### 11.2 reply batch 回复阶段
 
-1. 某个 session 的 `pendingMessages` 在 3 秒内没有新消息。
-2. 取出当前 `pendingMessages`，但不结束 session。
-3. 根据 session 场景合并消息：
-   - 群聊：保留每条消息的用户昵称/QQ 号，按时间顺序拼接。
-   - 私聊：按顺序合并为一次用户表达。
-4. 读取插件配置与人设。
-5. 读取当前参与用户的必要用户记忆摘要。
-6. 读取当前 session 内最近几个 `sessionBatches`，作为短期上下文。
-7. 按知识库开关读取本地检索上下文，返回来源、修订与覆盖元数据；支持一次补查。
-8. 组装 DeepSeek 对话 prompt：
-   - system：固定规则 + 人设 + 参与用户记忆摘要；知识正文另放独立 user 只读数据。
-   - user：当前 reply batch 合并消息。
-9. 调用 DeepSeek `/chat/completions` 获取回复。
-10. 按配置拆分回复，并按间隔发送。
-11. contextual 模式在文字全部成功后按独立意图、概率和候选语境判断是否发图；legacy 保留情绪映射。
-12. 将该 reply batch 的用户消息和机器人回复追加到 `sessionBatches`。
-13. 记录 `lastReplyAt`。
-14. 如果当前没有新的 `pendingMessages`，开启 `sessionEndTimer`，时长取 `activeWindowMs`（默认 90 秒）。
-15. 如果发送回复期间已经有新消息进入 `pendingMessages`，不启动 session 结束流程，而是继续 3 秒防抖形成下一个 reply batch。
+1. 会话缓冲区取出一批消息。运行时保存本批配置、发送时钟和任务引用，复核会话权限。
+2. 按顺序检查养成分析、专武图鉴和指令。直接处理后结束本批，需要模型判断时把候选传入聊天流程。
+3. 组合图片、近期上下文、用户记忆和本地知识。按功能开关选择普通聊天或带检索的模型请求。直接指令与模型选择的指令共用执行前校验。
+4. 合法沉默不发送。其他回复按节奏和实时权限逐段提交，确认成功后归档。语境选图要求文字完整送达。
+5. 清理本批任务，更新滚动上下文、补话状态与结束时间，串行处理下一批。各模块入口见[第 4 节](#当前聊天运行时分工)。
 
 ### 11.3 session 结束与记忆评估阶段
 
-1. 某个 session 在机器人最后一次回复后的活跃窗口内（默认 90 秒）没有新消息进入。
-2. 认为该完整 session 结束。
-3. 整理完整 session 材料：
-   - `sessionBatches`
-   - 参与用户列表
-   - 每个参与用户的旧记忆
-   - 群聊/私聊场景信息
-4. 调用 `deepseek-flash` JSON 模式做 session 级记忆评估。
-5. 模型返回 `userMemoryUpdates`。
-6. 对每个参与用户：
-   - 如果 `shouldUpdateMemory: true`，校验并写回该用户新的长期记忆文本。
-   - 如果 `shouldUpdateMemory: false`，不更新长期记忆，只更新必要统计字段。
-7. 如果评估失败：
-   - 保留旧用户记忆。
-   - 将完整 session 材料保存到 `data/runtime/failed-memory-evaluations/<session_id>.json`，供后续重试。
-
-如果回复 API 失败：
-
-- 自动重试几次，若依然失败，发送一条简短失败回复，例如“派蒙有点困了，下次再聊吧。”
+结束时清理当前会话的看图追问、面板分析、选图、搜索证据和补话状态。复核配置与群权限，按第 10 节筛选材料。参与者重叠的评估按第 15 节排队，失败留档按第 16 节执行。
 
 ## 12. Prompt 设计
 
@@ -954,7 +686,7 @@ plugins/paimon-plugin/data/runtime/failed-memory-evaluations/<session_id>.json
   }
   ```
 
-  不使用流式，第一版简化实现。
+  这里仅示意基础字段。非流式请求与 QQ 分段发送相互独立，完整协议见 `lib/prompt-builder.js`。
 
 - `thinking.type` 默认 `disabled`。
 
@@ -991,7 +723,7 @@ plugins/paimon-plugin/data/runtime/failed-memory-evaluations/<session_id>.json
 - reply_sent.pacing 记录各次发送的消息类型、长度、目标间隔、补等时间、成功时间戳和实际间隔，新增 isBatchFirst/reactionStartedAt/reactionTargetMs 区分每批首条及其接收基准/反应目标；firstLatencyMs 改为每批首条相对本批最后接收时间的耗时，后续消息为 null，失败成功时间为 null。不含正文，关闭日志正文时仍可用于调试。成功时间以协议返回为准，非 QQ 客户端显示回执。
 - 日常闲聊通过人设引导回应一个重点、说完即止，不设每段固定字数或段数，攻略按信息完整性展开；原 3 秒消息防抖不变。升级旧用户配置需移除或修改旧延迟覆盖项。
 - 不调用任何“正在输入”协议能力。
-- 发送失败时重试数次，依然失败则停止后续发送并记录错误。
+- 文字明确被拒绝才按 `reply.sendRetries` 重试。送达不明或重试用尽时停止后续分段，不更新该条的成功时钟。
 
 注意：回复拆分发生在 DeepSeek 回复完成之后；用户输入的多句或多人消息合并发生在 DeepSeek 调用之前。两者是两个不同阶段：
 
@@ -1083,13 +815,13 @@ DeepSeek API 错误按文档可能包括：
 - `401`、`402`：给主人或日志输出明确错误；对普通用户不做回复。
 - `429`、`500`、`503`：可做最多 1 次短重试，避免刷屏。
 - 超时：中断当前 API 调用，可选择不回复失败消息。
-- JSON 记忆评估解析失败：记录原始返回，保留旧记忆，并将完整 session 材料保存到 `data/runtime/failed-memory-evaluations/<session_id>.json`。
+- 记忆评估返回无效时保留旧记忆。`runtime.saveFailedMemoryEvaluations` 默认开启，独立于日志，可将评估会话、旧记忆、错误及可能的响应正文写入 `data/runtime/failed-memory-evaluations/`，仅供排查，不自动重试。
 - 表情包发送失败：只记录错误，不影响文字回复与记忆更新。
 
 日志：
 
 - 使用 `Bot.makeLog("error", ...)` 写框架日志。
-- 插件内部可选写 `plugins/paimon-plugin/data/logs/error.jsonl`，方便排查 API 返回。
+- 模型调试日志默认写入 `data/logs/deepseek.jsonl`。正文开关、脱敏与轮转见 [README](../README.md#deepseek-调试日志)。
 - 不在日志里输出完整 API key。
 
 ## 17. 本地知识库与按需联网

@@ -82,6 +82,7 @@ vision:
   timeoutMs: 20000      # 整批图片读取及识别预算，超时继续文字对话
   cacheMs: 86400000     # 同聊天摘要在内存中最多保留一天，重启清空
 
+# 聊天请求固定使用非流式 JSON 输出。
 deepseek:
   apiKey: ""
   apiKeyEnv: DEEPSEEK_API_KEY
@@ -93,7 +94,6 @@ deepseek:
   maxRetries: 1
   retryDelayMs: 800
   thinking: { type: disabled }
-  stream: false
 
 logging:
   enabled: true
@@ -104,9 +104,9 @@ logging:
   maxBytes: 5242880
   maxFiles: 3
 
+# 会话结束后才评估合格材料。活跃会话只保存在内存，重启后不会恢复。
 memory:
   enabled: true
-  updateMode: session_end_evaluate
   evaluationModel: deepseek-flash
   evaluationMaxTokens: 1600
   evaluationTemperature: 0.2
@@ -118,7 +118,6 @@ memory:
   maxStoredMemoryChars: 8000
 
 runtime:
-  persistActiveSessions: false
   saveFailedMemoryEvaluations: true # 独立于日志开关，失败时会保存对话和记忆正文
   maxFailedMemoryEvaluationFiles: 20
 
@@ -131,7 +130,7 @@ reply:
   typingMsPerChar: 340
   readingMsPerChar: 360
   delayJitter: 0.1
-  # 首条及跨轮消息统一限速；旧 maxTotalDelayMs 已忽略，不再压缩间隔。
+  # 首条及跨轮消息统一限速，长回复不压缩分段间隔。
   minSegmentLength: 6
   maxSegmentLength: 180
   keepCodeBlockTogether: true

@@ -346,20 +346,23 @@ test("模型已读旧上下文后关闭功能，阻止迟到回答；重新开�
   assert.equal(f.store.chats.size, 0)
 })
 
-test("每日重启只恢复资料，不恢复活跃会话、回复或补话计时器", async t => {
-  const file = await tempFile(t), cfg = config(); cfg.conversation.recentContext.persist = true
-  let f = runtimeFixture({ cfg, store: new RecentContextStore({ file }) })
-  await f.runtime.initialize({ watch: false })
-  await f.runtime.handleEvent(f.event("派蒙，我有丝柯克")); await f.runtime.buffer.flush("group:88")
-  await f.runtime.dispose()
-  f = runtimeFixture({ cfg, store: new RecentContextStore({ file }) }); t.after(() => f.runtime.dispose())
-  await f.runtime.initialize({ watch: false })
-  assert.equal(f.runtime.buffer.sessions.size, 0)
-  assert.equal(f.sent.length, 0)
-  assert.equal(f.runtime.followUps.describe("group:88"), null)
-  await f.runtime.handleEvent(f.event("派蒙，刚才的配队呢", { message_id: "new" })); await f.runtime.buffer.flush("group:88")
-  assert.match(f.calls[0].messages.at(-1).content, /我有丝柯克/)
-})
+for (const legacy of [false, true]) {
+  test((legacy ? "旧配置启用 persistActiveSessions 时" : "每日重启") + "只恢复资料，不恢复活跃会话、回复或补话计时器", async t => {
+    const file = await tempFile(t), cfg = config(); cfg.conversation.recentContext.persist = true
+    if (legacy) cfg.runtime = { persistActiveSessions: true }
+    let f = runtimeFixture({ cfg, store: new RecentContextStore({ file }) })
+    await f.runtime.initialize({ watch: false })
+    await f.runtime.handleEvent(f.event("派蒙，我有丝柯克")); await f.runtime.buffer.flush("group:88")
+    await f.runtime.dispose()
+    f = runtimeFixture({ cfg, store: new RecentContextStore({ file }) }); t.after(() => f.runtime.dispose())
+    await f.runtime.initialize({ watch: false })
+    assert.equal(f.runtime.buffer.sessions.size, 0)
+    assert.equal(f.sent.length, 0)
+    assert.equal(f.runtime.followUps.describe("group:88"), null)
+    await f.runtime.handleEvent(f.event("派蒙，刚才的配队呢", { message_id: "new" })); await f.runtime.buffer.flush("group:88")
+    assert.match(f.calls[0].messages.at(-1).content, /我有丝柯克/)
+  })
+}
 
 test("群白名单不影响私聊引用和私聊近期衔接；对方不同私聊不能读到资料", async t => {
   const conn = connection((req, respond) => respond(protocolRow({ time: Date.now() / 1000,

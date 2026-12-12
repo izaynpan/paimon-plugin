@@ -37,7 +37,7 @@ const config = {
   runtime: { saveFailedMemoryEvaluations: true, maxFailedMemoryEvaluationFiles: 20 },
 }
 
-test("记忆评估 Prompt 包含旧记忆和完整 session", () => {
+test("记忆评估 Prompt 包含旧记忆和本次有效发言", () => {
   const messages = buildMemoryEvaluationMessages({
     session,
     memories: {
@@ -126,4 +126,24 @@ test("失败聊天不发起记忆评估，混合会话排除仅失败用户", as
   assert.equal((await evaluateSessionMemory(input)).skipped, true)
   input.session.sessionBatches.push(...session.sessionBatches)
   assert.ok((await evaluateSessionMemory(input)).evaluation)
+})
+
+test("旧会话持久化字段不影响失败材料开关，关闭留档时只更新评估统计", async () => {
+  const applied = []
+  let saves = 0
+  const result = await evaluateSessionMemory({
+    session,
+    config: { ...config, runtime: { persistActiveSessions: true, saveFailedMemoryEvaluations: false } },
+    client: { complete: async () => { throw Error("offline") } },
+    memoryStore: {
+      readMany: async () => ({ 123456: { memory: "旧记忆" } }),
+      saveFailedEvaluation: async () => { saves++ },
+      applySessionEvaluation: async value => applied.push(value),
+    },
+  })
+  assert.equal(result.error.message, "offline")
+  assert.equal(saves, 0)
+  assert.equal(applied.length, 1)
+  assert.deepEqual(applied[0].updates, [])
+  assert.equal(applied[0].evaluationAttempted, true)
 })

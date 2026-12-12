@@ -131,3 +131,47 @@ test("整组重载失败保留有效快照，连续保存、增删事件和不�
   await c.close(observe)
   assert.equal(closed, 1)
 })
+
+test("发行模板只列有效选项，保留记忆评估、失败留档及近期归档开关", async () => {
+  const template = await fs.readFile(new URL("../config/default.yaml", import.meta.url), "utf8")
+  assert.doesNotMatch(template, /^\s*(stream|updateMode|persistActiveSessions|groupSessionKey|privateSessionKey|guideDelayScale|maxTotalDelayMs|maxSegments)\s*:/m)
+  assert.match(template, /^  evaluationModel: deepseek-flash\s*$/m)
+  assert.match(template, /^  saveFailedMemoryEvaluations: true\b/m)
+  assert.match(template, /^    persist: true\b/m)
+})
+
+test("旧配置冷启动与热重载忽略无效字段，保留有效覆盖、扩展项及原文件", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "paimon-legacy-"))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const config = new PaimonConfig({ root, env: {}, yamlParser: JSON.parse })
+  await fs.mkdir(config.configDir)
+  await fs.writeFile(config.defaultFile, JSON.stringify({
+    deepseek: { model: "deepseek-flash", maxRetries: 1 },
+    memory: { enabled: true, evaluationModel: "deepseek-flash" },
+    runtime: { saveFailedMemoryEvaluations: true },
+    conversation: { recentContext: { enabled: false, persist: true } },
+  }))
+  await fs.writeFile(path.join(config.configDir, "persona.md"), "测试人设")
+  await fs.writeFile(path.join(config.configDir, "stickers.yaml"), "{}")
+  for (const force of [false, true]) {
+    const original = JSON.stringify({
+      deepseek: { stream: true, maxRetries: force ? 2 : 0 },
+      memory: { updateMode: "immediate", enabled: force },
+      runtime: { persistActiveSessions: true, saveFailedMemoryEvaluations: false },
+      conversation: { recentContext: { enabled: true, persist: force } },
+      extension: { stream: true, updateMode: "custom" },
+    })
+    await fs.writeFile(config.userFile, original)
+    const loaded = force ? await config.reload() : await config.load()
+    assert.equal(Object.hasOwn(loaded.deepseek, "stream"), false)
+    assert.equal(Object.hasOwn(loaded.memory, "updateMode"), false)
+    assert.equal(Object.hasOwn(loaded.runtime, "persistActiveSessions"), false)
+    assert.equal(loaded.deepseek.maxRetries, force ? 2 : 0)
+    assert.equal(loaded.memory.enabled, force)
+    assert.equal(loaded.memory.evaluationModel, "deepseek-flash")
+    assert.equal(loaded.runtime.saveFailedMemoryEvaluations, false)
+    assert.deepEqual(loaded.conversation.recentContext, { enabled: true, persist: force })
+    assert.deepEqual(loaded.extension, { stream: true, updateMode: "custom" })
+    assert.equal(await fs.readFile(config.userFile, "utf8"), original)
+  }
+})
