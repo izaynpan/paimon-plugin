@@ -583,3 +583,72 @@ test('双水生命修饰词和复合数值完整解析，含糊或并列门槛�
     assert.equal(result.reachesThreshold, null, question)
   }
 })
+
+test('角色识别期间取消分析，迟到的结果不再入队或重建上下文', async t => {
+  const { cfg, commands, analysis } = setup()
+  const runtime = new PaimonRuntime({ config: { load: async () => cfg }, commandRouter: commands, buildAnalysis: analysis })
+  t.after(() => runtime.dispose())
+  for (const scene of [{ isGroup: false, isPrivate: true }, { isGroup: true, isPrivate: false }]) {
+    let release, begin
+    const waiting = new Promise(resolve => { begin = resolve })
+    const gate = new Promise(resolve => { release = resolve })
+    let targets = 0
+    commands.targets = { resolve: async () => { targets++; return { status: 'self' } } }
+    commands.entities = { ...entities, inText: async (...args) => {
+      if (args[0] === 'gs' && args[2].includes('芙宁娜')) { begin(); await gate }
+      return entities.inText(...args)
+    } }
+    const e = event('我的芙宁娜还能怎么提升', scene)
+    const key = scene.isPrivate ? 'private:user:10001' : 'group:30003'
+    const task = runtime.handleEvent(e)
+    await Promise.race([waiting, task])
+    assert.equal(await runtime.handleEvent(event('取消分析', scene)), true)
+    release()
+    await task
+    assert.equal(targets, 0)
+    assert.equal(analysis.contexts.has(analysis.key(e)), false)
+    assert.ok(!runtime.buffer.get(key)?.pendingMessages.some(m => m.messageId === e.message_id))
+    const next = event('我的刻晴还能怎么提升', scene)
+    assert.equal(await runtime.handleEvent(next), true)
+    assert.equal(analysis.contexts.get(analysis.key(next)).character, '刻晴')
+  }
+})
+
+test('双水识别千位分隔，拒绝错误分组、并列目标和数字残片', () => {
+  const data = calculationFacts()
+  data.attributes[0].value = 38000
+  const calculate = question => calculateBuildFacts(data, { kind: 'calculation', question })
+  for (const text of ['双水生命能到45,000吗', '双水能达到45，000生命吗', '双水生命能超过45,000.5吗']) {
+    const result = calculate(text)
+    assert.equal(result.threshold, text.endsWith('.5吗') ? 45000.5 : 45000, text)
+    assert.equal(result.reachesThreshold, false)
+  }
+  for (const suffix of ['4万，还是5万', '4万还是能到5万', '4万或是5万', '4万和5万', '4万/5万',
+    '4万还是生命能到5万', '4万或者能到五万', '45,00', '4,5万', '45,000,00', '45 000', '4.5.0万']) {
+    const result = calculate('双水生命能到' + suffix + '吗')
+    assert.equal(result.threshold, null, suffix)
+    assert.equal(result.reachesThreshold, null, suffix)
+  }
+  assert.equal(calculate('双水生命能到4万吗，暴击能到80%吗').threshold, 40000)
+})
+
+test('群友目标查询期间仅本人可取消，迟到的目标不产生面板请求', async t => {
+  const { cfg, commands, analysis } = setup()
+  const runtime = new PaimonRuntime({ config: { load: async () => cfg }, commandRouter: commands, buildAnalysis: analysis })
+  t.after(() => runtime.dispose())
+  let begin, release
+  const waiting = new Promise(resolve => { begin = resolve })
+  commands.targets = { resolve: async () => new Promise(resolve => { release = resolve; begin() }) }
+  const initial = event('分析测试群友的芙宁娜面板')
+  const task = runtime.handleEvent(initial)
+  await Promise.race([waiting, task])
+  assert.equal(analysis.isResolving(initial), true)
+  assert.equal(await runtime.handleEvent(event('取消分析', { user_id: '50005' })), false)
+  assert.equal(analysis.isResolving(initial), true)
+  assert.equal(await runtime.handleEvent(event('取消分析')), true)
+  release({ status: 'resolved', userId: '40004' })
+  await task
+  assert.equal(analysis.resolving.size, 0)
+  assert.equal(runtime.buffer.get('group:30003'), null)
+  assert.equal(analysis.contexts.size, 0)
+})

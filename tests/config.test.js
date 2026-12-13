@@ -223,12 +223,61 @@ test("最后一个订阅者退出后重新初始化先重读公告配置，读�
   assert.equal(first.newsPush.enabled, false)
   assert.equal(second, first)
   await c.startWatching(listener)
+  const resumed = await c.load()
+  assert.deepEqual(resumed, first)
   await c.close(listener)
   await fs.writeFile(c.userFile, "[")
   await c.startWatching(listener)
-  assert.equal(await c.load(), first)
+  assert.equal(await c.load(), resumed)
   await write(true)
   await handlers.change()
   assert.equal((await c.load()).newsPush.enabled, true)
   await c.close(listener)
+})
+
+test("停用监听期间普通读取不消耗恢复时的白名单和公告检查", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "paimon-watch-gap-"))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  let watchers = 0
+  const c = new PaimonConfig({ root, yamlParser: JSON.parse, watcherFactory: () => {
+    watchers++
+    return { on() {}, close() {} }
+  } })
+  await fs.mkdir(c.configDir)
+  await fs.writeFile(c.defaultFile, '{"deepseek":{},"newsPush":{"enabled":true},"groupWhitelist":{"enabled":false,"groups":[]}}')
+  await fs.writeFile(path.join(c.configDir, "persona.md"), "人设")
+  const chat = () => {}, news = () => {}
+  await c.startWatching(chat)
+  await c.close(chat)
+  assert.equal((await c.load()).newsPush.enabled, true)
+  await fs.writeFile(c.userFile, '{"newsPush":{"enabled":false},"groupWhitelist":{"enabled":true}}')
+  await Promise.all([c.startWatching(chat), c.startWatching(news)])
+  assert.equal((await c.load()).groupWhitelist.enabled, true)
+  assert.equal((await c.load()).newsPush.enabled, false)
+  assert.equal(watchers, 2)
+  await c.close()
+})
+
+test("记忆条数和字符预算兼容数字字符串，非法配置不替换有效快照", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "paimon-budget-"))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const c = new PaimonConfig({ root, yamlParser: JSON.parse })
+  await fs.mkdir(c.configDir)
+  await fs.writeFile(c.defaultFile, '{"deepseek":{},"memory":{"maxSessionMessagesForEvaluation":100,"maxSessionCharsForEvaluation":12000}}')
+  await fs.writeFile(path.join(c.configDir, "persona.md"), "人设")
+  const write = (count, chars) => fs.writeFile(c.userFile, JSON.stringify({ memory: {
+    maxSessionMessagesForEvaluation: count, maxSessionCharsForEvaluation: chars,
+  } }))
+  await write(" 2 ", "40")
+  const good = await c.load()
+  assert.equal(good.memory.maxSessionMessagesForEvaluation, 2)
+  assert.equal(good.memory.maxSessionCharsForEvaluation, 40)
+  for (const invalid of [0, -1, 2.5, null, true, [], "", "20ms", "0x10"]) {
+    await write(invalid, 40)
+    await assert.rejects(c.reload())
+    assert.equal(await c.load(), good)
+  }
+  await write(2, "bad")
+  await assert.rejects(c.reload())
+  assert.equal(await c.load(), good)
 })

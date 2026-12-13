@@ -113,6 +113,7 @@ memory:
   userMemoryEnabled: true
   maxParticipantMemoriesForPrompt: 8
   maxMemoryCharsForPrompt: 2500
+  # 以下两项接受正整数或十进制正整数字符串，分别最多 1000 条和 120000 个长度单位
   maxSessionMessagesForEvaluation: 100
   maxSessionCharsForEvaluation: 12000 # 含发言者标签和换行，仅评估保留了发言正文的用户
   maxStoredMemoryChars: 8000

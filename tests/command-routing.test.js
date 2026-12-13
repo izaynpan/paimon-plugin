@@ -1027,3 +1027,70 @@ test('同一作者多次请求按最后一条有效来源打分，后续闲聊�
   assert.deepEqual(mixed.games, ['gs'])
   assert.deepEqual(mixed.capabilities.map(c => c.id), only.capabilities.map(c => c.id))
 })
+
+test('满批取消排队查询时不执行旧面板，新请求和其他人的指令仍能执行', async t => {
+  const { router: cr, config, calls } = router()
+  const runtime = new PaimonRuntime({
+    config: { load: async () => config, getPersona: () => '派蒙', getStickers: () => ({}) },
+    commandRouter: cr, client: { complete: async () => ({ data: { reply: '好', emotion: 'neutral' } }) },
+    knowledgeProvider: async () => ({}), modelLogger: { write: async () => {} },
+  })
+  t.after(() => runtime.dispose())
+  runtime.buffer.setTimer = () => null
+  const flush = () => runtime.buffer.flush('group:group')
+  await runtime.handleEvent(event())
+  for (let i = 1; i < 64; i++) await runtime.handleEvent(event('哈哈', { user_id: 'b' }))
+  assert.equal(await runtime.handleEvent(event('派蒙，取消查询')), true)
+  await flush()
+  assert.equal(calls.length, 0)
+  const completed = runtime.buffer.get('group:group').sessionBatches.at(-1)
+  assert.equal(completed.messages.length, 63)
+  assert.ok(completed.messages.every(m => m.userId === 'b'))
+  await runtime.handleEvent(event())
+  await runtime.handleEvent(event('派蒙看看刻晴面板', { user_id: 'b' }))
+  await runtime.handleEvent(event('派蒙，取消查询'))
+  await flush()
+  assert.deepEqual(calls.map(c => c.original.user_id), ['b'])
+  await runtime.handleEvent(event())
+  await flush()
+  assert.deepEqual(calls.map(c => c.original.user_id), ['b', 'a'])
+})
+
+test('等待候选可用性时取消不能刷新旧来源的取消版本', async () => {
+  const { router: cr, config, bridge, calls } = router()
+  const e = event()
+  let cancelled = false
+  bridge.available = async () => {
+    if (!cancelled) { cr.cancel('group:group', e.user_id); cancelled = true }
+    return true
+  }
+  const p = await prepare(cr, [e], config)
+  assert.equal(p.cancelled, true)
+  assert.equal((await cr.invoke(decision('gs.panel.show', 'c0', { character: '芙宁娜' }), p, config, async () => true)).status, 'cancelled')
+  assert.equal(cancelled, true)
+  assert.equal(calls.length, 0)
+})
+
+test('取消后只剩旧指令的满批不请求模型，重复投递也不恢复执行资格', async t => {
+  const { router: cr, config, calls } = router()
+  config.conversation.maxBatchMessages = 1
+  let completions = 0
+  const runtime = new PaimonRuntime({
+    config: { load: async () => config, getPersona: () => '派蒙', getStickers: () => ({}) },
+    commandRouter: cr, client: { complete: async () => { completions++; return { data: { reply: '不应发送' } } } },
+    knowledgeProvider: async () => ({}), modelLogger: { write: async () => {} },
+  })
+  t.after(() => runtime.dispose())
+  runtime.buffer.setTimer = () => null
+  const initial = event()
+  await runtime.handleEvent(initial)
+  await runtime.handleEvent(event('派蒙取消查询'))
+  await runtime.handleEvent(initial)
+  await runtime.buffer.flush('group:group')
+  assert.equal(calls.length, 0)
+  assert.equal(completions, 0)
+  assert.equal(runtime.buffer.get('group:group').completedBatches, 0)
+  await runtime.handleEvent(event())
+  await runtime.buffer.flush('group:group')
+  assert.equal(calls.length, 1)
+})

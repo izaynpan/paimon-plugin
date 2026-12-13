@@ -181,3 +181,19 @@ test("预算只够发言者标签时不调用记忆模型，缩短条数时同�
     config: { memory: { ...config.memory, maxSessionMessagesForEvaluation: 1 } } })
   assert.doesNotMatch(messages[1].content, /654321|第二条/)
 })
+
+test("字符串预算与数值预算截取相同的文本和参与者", () => {
+  const input = { ...session, sessionBatches: [{ messages: [
+    { userId: "123456", displayName: "甲", text: "字".repeat(100) },
+    { userId: "654321", displayName: "乙", text: "第二条" },
+  ], reply: "好" }] }
+  const prompt = (count, chars) => JSON.parse(buildMemoryEvaluationMessages({
+    session: input, memories: {}, config: { memory: {
+      maxSessionMessagesForEvaluation: count, maxSessionCharsForEvaluation: chars,
+    } },
+  })[1].content)
+  assert.deepEqual(prompt(" 2 ", "40"), prompt(2, 40))
+  assert.deepEqual(prompt("1", "500"), prompt(1, 500))
+  assert.equal(prompt("2", "40").transcript.length, 40)
+  assert.deepEqual(prompt("1", "500").participants.map(p => p.userId), ["123456"])
+})
