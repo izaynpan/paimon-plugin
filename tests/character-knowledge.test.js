@@ -446,3 +446,11 @@ test('characters: 优先保留长历史之后的本轮角色问题', async () =>
   ] }, index.registry)
   assert.ok(plan.matches.some(m => m.canonical === '芙宁娜'))
 })
+
+test('characters: 芙宁娜的问题后附长资料仍能识别角色', async () => {
+  const { index } = await prepared()
+  const plan = characterQuery({ replyBatchMessages: [
+    { userId: '1', text: '芙宁娜的传说任务讲的是什么？' + '资料'.repeat(400) },
+  ] }, index.registry)
+  assert.ok(plan.matches.some(m => m.canonical === '芙宁娜'))
+})

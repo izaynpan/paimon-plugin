@@ -410,3 +410,67 @@ test("模型调用期间重传同一消息不重复入队，已回复批次也�
     assert.equal(f.conn.requests.length, 1)
   } finally { await f.runtime.dispose() }
 })
+
+test("满队列仍能取消在途搜索，普通溢出消息和非定向发言不取消", async t => {
+  const { runtime, cfg, event, sent } = fixture({ selective: false })
+  t.after(() => runtime.dispose())
+  cfg.conversation.preTrigger.enabled = false
+  cfg.webSearch = { enabled: true }
+  let release, started
+  const ready = new Promise(resolve => { started = resolve })
+  runtime.client.complete = async () => new Promise(resolve => { release = resolve; started() })
+  await runtime.handleEvent(event("派蒙，帮我查一下公告"))
+  const flushing = runtime.buffer.flush("group:88")
+  await Promise.race([ready, flushing])
+  const [job] = runtime.researchJobs
+  try {
+    for (let i = 0; i < 64; i++)
+      await runtime.handleEvent(event("继续", { message_id: i }))
+    assert.equal(await runtime.handleEvent(event("停止搜索", { message_id: "plain" })), false)
+    assert.equal(job.controller.signal.aborted, false)
+    assert.equal(await runtime.handleEvent(event("派蒙停止搜索", { message_id: "stop" })), true)
+    assert.equal(job.controller.signal.aborted, true)
+    await runtime.handleEvent(event("派蒙停止搜索", { message_id: "stop" }))
+    assert.equal(runtime.commands.cancellations.get("group:88:1"), 1)
+    assert.equal(runtime.buffer.get("group:88").pendingMessages.length, 64)
+  } finally {
+    release?.({ data: { reply: "不应发送", emotion: "neutral" } })
+    await flushing
+  }
+  assert.deepEqual(sent, [])
+})
+
+test("正文容量已满也能取消自己的分析，白名单和本人检查仍生效", async t => {
+  const { runtime, cfg, event } = fixture()
+  t.after(() => runtime.dispose())
+  cfg.conversation.preTrigger.enabled = false
+  cfg.conversation.maxBatchChars = 5
+  cfg.buildAnalysis = { enabled: true }
+  await runtime.handleEvent(event("派蒙你好呀"))
+  const stop = event("取消分析", { message_id: "stop" })
+  const analysis = runtime.buildAnalysis
+  analysis.remember(stop, { game: "gs", character: "芙宁娜" })
+  assert.equal(await runtime.handleEvent({ ...stop, group_id: "99" }), false)
+  assert.equal(await runtime.handleEvent({ ...stop, user_id: "9" }), false)
+  assert.ok(analysis.contexts.has(analysis.key(stop)))
+  assert.equal(await runtime.handleEvent(stop), true)
+  assert.equal(analysis.contexts.has(analysis.key(stop)), false)
+  assert.equal(runtime.buffer.get("group:88").pendingMessages.length, 1)
+})
+
+test("七批后重传第一条仍只回复七次，其他 Bot 的同号消息独立", async t => {
+  const { runtime, cfg, event, requests, sent } = fixture()
+  t.after(() => runtime.dispose())
+  cfg.conversation.preTrigger.enabled = false
+  const send = async (message_id, self_id = "9") => {
+    await runtime.handleEvent(event("派蒙你好", { message_id, self_id }))
+    await runtime.buffer.flush("group:88")
+  }
+  for (let i = 1; i <= 7; i++) await send(i)
+  assert.equal(runtime.buffer.get("group:88").sessionBatches.length, 6)
+  await send(1)
+  assert.equal(requests.length, 7)
+  assert.equal(sent.length, 7)
+  await send(1, "10")
+  assert.equal(sent.length, 8)
+})

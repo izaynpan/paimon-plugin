@@ -147,3 +147,37 @@ test("旧会话持久化字段不影响失败材料开关，关闭留档时只�
   assert.deepEqual(applied[0].updates, [])
   assert.equal(applied[0].evaluationAttempted, true)
 })
+
+test("默认字符预算包含昵称和换行，截掉发言的用户不读旧记忆、不加锁、不更新", async () => {
+  const input = { ...session, sessionBatches: [{ messages: [
+    { userId: "123456", displayName: "甲", text: "字".repeat(11990) },
+    { userId: "654321", displayName: "乙", text: "已截掉" },
+  ], reply: "好" }] }
+  let locked, read, payload, applied
+  const result = await evaluateSessionMemory({ config, session: input, memoryStore: {
+    withEvaluationLock: (ids, run) => { locked = ids; return run() },
+    readMany: async participants => { read = Object.keys(participants); return { 654321: { memory: "旧记忆" } } },
+    applySessionEvaluation: async data => { applied = data },
+  }, client: { complete: async ({ messages }) => {
+    payload = JSON.parse(messages[1].content)
+    return { data: { userMemoryUpdates: [{ userId: "654321", shouldUpdateMemory: true, newMemory: "越权" }] } }
+  } } })
+  assert.deepEqual(locked, ["123456"])
+  assert.deepEqual(read, locked)
+  assert.deepEqual(payload.participants.map(p => p.userId), locked)
+  assert.ok(payload.transcript.length <= 12000)
+  assert.doesNotMatch(payload.transcript, /654321|已截掉/)
+  assert.deepEqual(result.evaluation.userMemoryUpdates, [])
+  assert.deepEqual(Object.keys(applied.session.participants), locked)
+  assert.deepEqual(applied.updates, [])
+})
+
+test("预算只够发言者标签时不调用记忆模型，缩短条数时同步收窄参与者", async () => {
+  const first = session.sessionBatches[0].messages[0]
+  const input = { ...session, sessionBatches: [{ messages: [first, { userId: "654321", text: "第二条" }] }] }
+  const limited = { memory: { ...config.memory, maxSessionCharsForEvaluation: "[甲 | 123456] ".length } }
+  assert.equal((await evaluateSessionMemory({ session: input, config: limited })).skipped, true)
+  const messages = buildMemoryEvaluationMessages({ session: input, memories: {},
+    config: { memory: { ...config.memory, maxSessionMessagesForEvaluation: 1 } } })
+  assert.doesNotMatch(messages[1].content, /654321|第二条/)
+})

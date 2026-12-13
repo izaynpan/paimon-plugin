@@ -114,7 +114,7 @@ memory:
   maxParticipantMemoriesForPrompt: 8
   maxMemoryCharsForPrompt: 2500
   maxSessionMessagesForEvaluation: 100
-  maxSessionCharsForEvaluation: 12000
+  maxSessionCharsForEvaluation: 12000 # 含发言者标签和换行，仅评估保留了发言正文的用户
   maxStoredMemoryChars: 8000
 
 runtime:
@@ -145,7 +145,7 @@ persona:
 stickers:
   enabled: true
   mode: contextual # contextual：标注库语境选择；legacy：旧情绪映射
-  configFile: stickers.yaml
+  configFile: stickers.yaml # 仅启用 legacy 模式时读取并校验
   probability: 0.12
   sendAfterText: true # 仅 legacy 支持 false；contextual 必须文字全部成功后发送，会提示迁移
   selectionTimeoutMs: 8000 # 语境选图额外一次请求，1～15秒，不重试

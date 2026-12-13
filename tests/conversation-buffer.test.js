@@ -202,3 +202,41 @@ test("记忆中途关闭再开启，旧会话不再提供评估材料，新会�
   assert.equal(results[0], null)
   assert.deepEqual(results[1].sessionBatches.map(batch => batch.messages[0].text), ["新会话"])
 })
+
+test("独立去重只记最近2000个标识，重传不续期，结束会话后清空", async () => {
+  let now = 0
+  const b = new ConversationBuffer({ now: () => now, setTimer: () => null, onReplyBatch: () => ({ reply: "好" }) })
+  const add = async id => {
+    b.addMessage({ sessionKey: "g", scene: "group", limits: batchLimits({ maxContextBatches: 1 }),
+      message: { ...message("1", "正文"), namespace: "bot", messageId: id } })
+    await b.flush("g")
+  }
+  await add("old")
+  await add("new")
+  now = 299999
+  assert.ok(b.hasMessage("g", "bot", "old"))
+  now++
+  assert.equal(b.hasMessage("g", "bot", "old"), false)
+  assert.ok(b.hasMessage("g", "bot", "new"))
+  for (let i = 0; i < 2001; i++) b.rememberMessage("g", "bot", String(i))
+  assert.equal(b.hasMessage("g", "bot", "0"), false)
+  assert.ok(b.hasMessage("g", "bot", "1"))
+  await b.finish("g")
+  assert.equal(b.hasMessage("g", "bot", "1"), false)
+})
+
+test("会话收集阶段计算回复标签和换行，只有标签的下一位用户不进材料", async () => {
+  let material
+  const b = new ConversationBuffer({ onReplyBatch: () => ({ reply: "好" }),
+    onSessionEnd: (_, memory) => { material = memory } })
+  const text = "[用户1 | 1] 甲\n[机器人] 好\n[用户2 | 2] "
+  const memory = { enabled: true, userMemoryEnabled: true, maxSessionCharsForEvaluation: text.length }
+  for (const id of ["1", "2"]) {
+    b.addMessage({ sessionKey: "g", scene: "group", message: message(id, id === "1" ? "甲" : "乙"), memory })
+    await b.flush("g")
+  }
+  await b.finish("g")
+  assert.deepEqual(Object.keys(material.participants), ["1"])
+  assert.equal(material.sessionBatches.length, 1)
+  assert.equal(material.sessionBatches[0].reply, "好")
+})

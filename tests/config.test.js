@@ -21,7 +21,7 @@ test("配置深合并、环境变量优先并支持热重载", async t => {
         timeoutMs: 60000,
       },
       persona: { file: "persona.md" },
-      stickers: { configFile: "stickers.yaml" },
+      stickers: { enabled: true, mode: "legacy", configFile: "stickers.yaml" },
     }),
   )
   await fs.writeFile(
@@ -91,7 +91,8 @@ test("整组重载失败保留有效快照，连续保存、增删事件和不�
   const dir = path.join(root, "config")
   await fs.mkdir(dir)
   const write = (name, data) => fs.writeFile(path.join(dir, name), data)
-  await write("default.yaml", JSON.stringify({ enabled: true, deepseek: {}, groupWhitelist: { enabled: false, groups: [] } }))
+  await write("default.yaml", JSON.stringify({ enabled: true, deepseek: {}, groupWhitelist: { enabled: false, groups: [] },
+    stickers: { enabled: true, mode: "legacy" } }))
   await write("config.yaml", '{"enabled":false}')
   await write("persona.md", "旧人设")
   await write("stickers.yaml", "{}")
@@ -174,4 +175,60 @@ test("旧配置冷启动与热重载忽略无效字段，保留有效覆盖、�
     assert.deepEqual(loaded.extension, { stream: true, updateMode: "custom" })
     assert.equal(await fs.readFile(config.userFile, "utf8"), original)
   }
+})
+
+test("仅启用 legacy 时要求旧表情映射有效，切换失败保留原快照", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "paimon-legacy-"))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const c = new PaimonConfig({ root, yamlParser: JSON.parse })
+  await fs.mkdir(c.configDir)
+  await fs.writeFile(c.defaultFile, '{"deepseek":{},"stickers":{"enabled":true,"mode":"contextual"}}')
+  await fs.writeFile(path.join(c.configDir, "persona.md"), "人设")
+  const write = (enabled, mode) => fs.writeFile(c.userFile, JSON.stringify({ stickers: { enabled, mode } }))
+  await write(false, "legacy")
+  assert.equal((await c.load()).stickers.enabled, false)
+  await write(true, "contextual")
+  await fs.writeFile(path.join(c.configDir, "stickers.yaml"), "[")
+  const snapshot = await c.reload()
+  assert.deepEqual(c.getStickers(), {})
+  await write(true, "legacy")
+  await assert.rejects(c.reload())
+  assert.equal(await c.load(), snapshot)
+  await fs.writeFile(path.join(c.configDir, "stickers.yaml"), '{"happy":["ok"]}')
+  await c.reload()
+  assert.deepEqual(c.getStickers(), { happy: ["ok"] })
+  await write(true, "contextual")
+  await c.reload()
+  assert.deepEqual(c.getStickers(), {})
+})
+
+test("最后一个订阅者退出后重新初始化先重读公告配置，读取失败保留快照并恢复监听", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "paimon-resume-"))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const handlers = {}
+  const c = new PaimonConfig({ root, yamlParser: JSON.parse,
+    watcherFactory: () => ({ on: (event, listener) => { handlers[event] = listener }, close() {} }) })
+  await fs.mkdir(c.configDir)
+  await fs.writeFile(c.defaultFile, '{"deepseek":{},"newsPush":{"enabled":false}}')
+  await fs.writeFile(path.join(c.configDir, "persona.md"), "人设")
+  await fs.writeFile(path.join(c.configDir, "stickers.yaml"), "{}")
+  const write = enabled => fs.writeFile(c.userFile, JSON.stringify({ newsPush: { enabled } }))
+  await write(true)
+  const listener = () => {}
+  await c.startWatching(listener)
+  assert.equal((await c.load()).newsPush.enabled, true)
+  await c.close(listener)
+  await write(false)
+  const [first, second] = await Promise.all([c.load(), c.load()])
+  assert.equal(first.newsPush.enabled, false)
+  assert.equal(second, first)
+  await c.startWatching(listener)
+  await c.close(listener)
+  await fs.writeFile(c.userFile, "[")
+  await c.startWatching(listener)
+  assert.equal(await c.load(), first)
+  await write(true)
+  await handlers.change()
+  assert.equal((await c.load()).newsPush.enabled, true)
+  await c.close(listener)
 })

@@ -547,3 +547,39 @@ test('双水只比较明确的生命门槛，区分严格超过与达到', () =>
   assert.equal(calculate('双水生命有多少，暴击能到80%吗').threshold, null)
   assert.equal(calculate('双水生命能到4万吗，生命能超过5万吗').threshold, null)
 })
+
+test('定向分析请求附带不用联网时仍接纳本地计算，满批后的取消分析能撤销该请求', async t => {
+  const { cfg, commands, analysis } = setup()
+  cfg.conversation.maxBatchMessages = 1
+  const runtime = new PaimonRuntime({ config: { load: async () => cfg }, commandRouter: commands, buildAnalysis: analysis })
+  t.after(() => runtime.dispose())
+  runtime.buffer.setTimer = () => null
+  const e = event('派蒙，我的芙宁娜双水有4万生命吗，不用联网')
+  await runtime.handleEvent(e)
+  const messages = runtime.buffer.get('group:30003').pendingMessages
+  assert.equal(analysis.select(messages, [e]).request.forbid, true)
+  assert.equal(analysis.select(messages, [e]).cancelled, undefined)
+  assert.equal(await runtime.handleEvent(event('取消分析')), true)
+  assert.equal(analysis.select(messages, [e]).cancelled, true)
+})
+
+test('双水生命修饰词和复合数值完整解析，含糊或并列门槛不作比较', () => {
+  const data = calculationFacts()
+  data.attributes[0].value = 38000
+  const calculate = question => calculateBuildFacts(data, { kind: 'calculation', question })
+  assert.equal(calculate('双水生命值至少有4万吗').reachesThreshold, true)
+  assert.equal(calculate('双水生命能达到四万五千六百吗').threshold, 45600)
+  for (const question of ['双水生命最终能到45000吗', '双水生命能达到四万五千吗',
+    '双水有四万五千生命吗', '双水生命能超过4.5万吗']) {
+    const result = calculate(question)
+    assert.equal(result.threshold, 45000, question)
+    assert.equal(result.reachesThreshold, false, question)
+  }
+  for (const question of ['双水生命能有一点提升吗', '双水生命能到4万还是5万？',
+    '双水生命能达到四万五吗', '双水生命能到4万5吗']) {
+    const result = calculate(question)
+    assert.equal(result.total, 42000)
+    assert.equal(result.threshold, null, question)
+    assert.equal(result.reachesThreshold, null, question)
+  }
+})

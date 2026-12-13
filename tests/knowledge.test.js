@@ -310,3 +310,13 @@ test('长历史不会挤出当前问题，显式补查仍独立', () => {
   assert.deepEqual(plan.entities, [groups[0]])
   assert.equal(queryFor({ ...args, query: '雷电真' }, groups).current, '雷电真')
 })
+
+test('长正文保留开头的剧情问题和结尾追问，不把首尾拼成一个词', () => {
+  const text = '雷电影的故事是什么？' + '背景'.repeat(500) + '有出处吗？'
+  const plan = queryFor({ replyBatchMessages: [{ text }] }, groups)
+  assert.ok(plan.current.length <= 700)
+  assert.match(plan.current, /^雷电影的故事是什么？.*\n.*有出处吗？$/)
+  assert.deepEqual(plan.entities, [groups[0]])
+  const latest = '雷电影的故事是什么？' + '补充'.repeat(290)
+  assert.ok(queryFor({ replyBatchMessages: [{ text }, { text: latest }] }, groups).current.endsWith(latest))
+})
