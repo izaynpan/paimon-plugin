@@ -117,6 +117,56 @@ test('knowledge: aliases prefer longest name and do not turn 影响 into 雷电�
   assert.deepEqual(queryFor({ query: '巴尔泽布是谁' }, groups).entities, [groups[0]])
   assert.deepEqual(queryFor({ query: '这件事有什么影响' }, [...groups, ['雷电影', '影']]).entities, [])
 })
+
+test('knowledge: new heading subjects survive conversational framing and worker snapshot switches', async t => {
+  const f = await fixture(t)
+  await fs.writeFile(f.file, '# 测试资料\n\n### （五）世界之外：星海行者\n\n他们从世界之外抵达。\n\n### 其他\n\n许多行者在路上。')
+  await f.store.build()
+  const { index } = await f.store.load()
+  const text = '派蒙，请问能不能给我讲讲关于星海行者，你了解多少？'
+  const result = index.search({ replyBatchMessages: [{ text }] })
+  assert.equal(result.plan.current, text)
+  assert.equal(result.plan.keywords, '星海行者')
+  assert.deepEqual(result.plan.entities, [])
+  assert.equal(result.matches[0]?.lineStart, 5)
+  const broad = index.search({ replyBatchMessages: [{ text: '星海行者这个称呼，它究竟有什么鲜为人知的来龙去脉？' }] })
+  assert.equal(broad.plan.lowCoverage, true)
+  assert.deepEqual(broad.matches.map(m => m.lineStart), [5])
+  assert.equal(index.search({ query: '星海行者的圣遗物主词条怎么选' }).matches.length, 0)
+  await fs.writeFile(f.file, markdown)
+  await f.store.build()
+  assert.equal((await f.store.load()).index.search({ query: text }).matches.length, 0)
+})
+
+test('knowledge: weak evidence still permits one targeted lookup with and without web search', async t => {
+  const f = await fixture(t)
+  await fs.writeFile(f.file, '# 测试资料\n\n### 远航者\n\n远航者的初代船长来自海岛。\n\n### 海岛档案\n\n新船长的名字叫小风。')
+  await f.store.build()
+  const provider = createKnowledgeProvider({ store: f.store })
+  await provider.prewarm()
+  for (const enabled of [false, true]) {
+    const settings = config()
+    settings.webSearch.enabled = enabled
+    const providerArgs = { session: { scene: 'private' }, config: settings, knowledgeRequest: {},
+      replyBatchMessages: [{ text: '第二远航者叫什么名字？' }] }
+    const knowledge = await readKnowledge(provider, providerArgs)
+    assert.equal(knowledge.status, 'partial')
+    assert.equal(knowledge.retrievalReason, 'weak_match')
+    assert.match(knowledge.text, /初代船长/)
+    assert.doesNotMatch(knowledge.text, /小风/)
+    const r = runResearch([{ action: 'lookup_local', query: '海岛档案 新船长' }, answer()],
+      { knowledge, config: settings, provider, providerArgs })
+    await r.run()
+    const context = r.requests.map(req => JSON.parse(req.messages.at(-1).content.split('\n').slice(1).join('\n')))
+    assert.deepEqual(context.map(c => c.localLookupAvailable), [true, false])
+    assert.equal(context[0].knowledge.retrievalReason, 'weak_match')
+    assert.match(r.requests[0].messages[0].content, /同一标题下其他对象/)
+    assert.match(context[1].knowledge.text, /小风/)
+    assert.match(context[1].knowledge.text, /初代船长/)
+    assert.equal(r.logs.at(-1).localLookups, 1)
+    assert.equal(r.counts().webCalls, 0)
+  }
+})
 test('knowledge: follow-up uses same author, explicit quotation, and refuses ambiguous subjects', () => {
   const args = { replyBatchMessages: [{ userId: '1', text: '那她姐姐呢？' }],
     session: { sessionBatches: [{ messages: [{ userId: '1', text: '雷电影的过去' }, { userId: '2', text: '博士的过去' }] }] } }

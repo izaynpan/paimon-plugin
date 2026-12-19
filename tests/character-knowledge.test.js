@@ -304,6 +304,22 @@ test('characters: source-scoped questions do not fill remaining slots with unrel
   assert.ok(query(index, '旅行者的台词').matches.every(m => m.sharedWith && /共用资料/.test(m.block)))
 })
 
+test('characters: natural lore questions reach the right chapter and distinguish numbered subjects', async () => {
+  const { index } = await prepared()
+  const provider = createKnowledgeProvider({ store: { load: async () => ({ index }) } })
+  const ask = text => provider({ config: cfg(), replyBatchMessages: [{ text }] })
+  const short = await ask('降临者')
+  const framed = await ask('派蒙，请问关于降临者你了解多少呀？')
+  assert.ok(framed.citations[0].headingPath.at(-1).includes('世界之外：降临者'))
+  assert.match(framed.text, /不属于这个世界的外来存在/)
+  assert.deepEqual(framed.citations.map(c => c.id), short.citations.map(c => c.id))
+  assert.equal((await ask('第二降临者是谁？')).retrievalReason, 'weak_match')
+  const fourth = await ask('第四降临者是谁？')
+  assert.equal(fourth.retrievalReason, 'matched')
+  assert.match(fourth.text.split('\n\n')[0], /第四降临者/)
+  assert.equal((await ask('关于量子计算机你知道多少')).status, 'miss')
+})
+
 test('characters: old lore-only switch and all existing passing lore cases survive joint retrieval', async () => {
   const { snapshot, index } = await prepared(), legacy = evaluate(new LoreIndex(snapshot))
   const joint = evaluate({ snapshot, search: args => index.search(args, { characters: true }) })
