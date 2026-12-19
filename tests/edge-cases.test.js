@@ -57,6 +57,7 @@ test("分段发送延迟随即将发送的分句长度增长", async () => {
   const delays = []
   let randomCalls = 0
   const sent = await sendReplySegments({
+    now: () => 0,
     e: { reply: async value => ({ message_id: value }) },
     text: "甲".repeat(20) + "\n" + "乙".repeat(30) + "\n" + "丙".repeat(60),
     options: {
@@ -73,11 +74,11 @@ test("分段发送延迟随即将发送的分句长度增长", async () => {
 
   assert.equal(sent.length, 3)
   assert.equal(delays.length, 3)
-  assert.deepEqual(delays, [8000, 11400, 21600])
+  assert.deepEqual(delays, [5000, 11400, 21600])
   assert.equal(randomCalls, 1)
 })
 
-test("最低4秒不变，20/40/60字动态间隔约8/14.8/21.6秒，显式旧配置仍优先", async () => {
+test("首条上限5秒，后续20/40/60字间隔约8/14.8/21.6秒，兼容旧配置", async () => {
   for (const [length, options, expected] of [
     [5, {}, 4000], [20, {}, 8000], [40, {}, 14800], [60, {}, 21600],
     [40, { minDelayMs: 4000, maxDelayMs: 8000, baseDelayMs: 1200,
@@ -87,9 +88,9 @@ test("最低4秒不变，20/40/60字动态间隔约8/14.8/21.6秒，显式旧配
     await sendReplySegments({
       e: { reply: async () => true },
       text: "甲".repeat(length) + "\n" + "乙".repeat(length),
-      options, sleep: async ms => delays.push(ms), random: () => 0.5,
+      options, now: () => 0, sleep: async ms => delays.push(ms), random: () => 0.5,
     })
-    assert.deepEqual(delays, [expected, expected])
+    assert.deepEqual(delays, [Math.min(expected, 5000), expected])
   }
 })
 
@@ -97,11 +98,12 @@ test("首句也等待，长句后的短回复留足阅读时间", async () => {
   const events = []
   await sendReplySegments({
     e: { reply: async text => { events.push(text.length); return true } },
+    now: () => 0,
     text: "甲".repeat(60) + "\n" + "乙".repeat(20),
     sleep: async ms => events.push(ms),
     random: () => 0.5,
   })
-  assert.deepEqual(events, [21600, 60, 21600, 20])
+  assert.deepEqual(events, [5000, 60, 21600, 20])
 })
 
 test("长回复不再因整轮预算压缩间隔，也不丢失内容", async () => {
@@ -110,12 +112,13 @@ test("长回复不再因整轮预算压缩间隔，也不丢失内容", async ()
   const sent = await sendReplySegments({
     e: { reply: async () => true },
     text: parts.join("\n"),
+    now: () => 0,
     options: { maxSegments: 5, maxTotalDelayMs: 30000 },
     sleep: async ms => delays.push(ms),
     random: () => 0.5,
   })
   assert.deepEqual(sent, parts)
-  assert.deepEqual(delays, [24000, 24000, 24000, 24000, 24000])
+  assert.deepEqual(delays, [5000, 24000, 24000, 24000, 24000])
 })
 
 test("随机节奏受区间约束，零延迟有效，旧预算不再压缩间隔", async () => {
@@ -135,8 +138,9 @@ test("随机节奏受区间约束，零延迟有效，旧预算不再压缩间�
       options,
       sleep: async ms => delays.push(ms),
       random: () => sample,
+      now: () => 0,
     })
-    assert.equal(delays.reduce((sum, ms) => sum + ms, 0), expected * 2)
+    assert.deepEqual(delays, expected ? [Math.min(expected, 5000), expected] : [])
   }
 })
 
@@ -197,13 +201,14 @@ test("分段发送最终失败后不再等待或发送后续片段", async () =>
   const sent = await sendReplySegments({
     e: { reply: async () => ++attempts === 1 },
     text: [first, "乙".repeat(20), "丙".repeat(20)].join("\n"),
+    now: () => 0,
     options: { sendRetries: 1 },
     sleep: async ms => delays.push(ms),
     random: () => 0.5,
   })
   assert.deepEqual(sent, [first])
   assert.equal(attempts, 3)
-  assert.deepEqual(delays, [8000, 8000])
+  assert.deepEqual(delays, [5000, 8000])
 })
 
 test("DeepSeek 超时转换为可识别错误", async () => {

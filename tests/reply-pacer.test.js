@@ -16,22 +16,35 @@ function clock(t, hooks = {}) {
   return { pacer, waits, sent, trace, reply, send, advance: ms => { time += ms } }
 }
 
-test("首条按接收时间计时，跨API批次的20/40/60字间隔与同批分段一致", async t => {
+test("每批首条从接收起最多等到第5秒，同批后续分段按字数计时", async t => {
   for (const [length, gap] of [[20, 8000], [40, 14800], [60, 21600]]) {
     const f = clock(t)
     const startedAt = f.pacer.now()
     f.advance(4000) // debounce + API, already elapsed from the user's perspective
     const text = "甲".repeat(length)
     await f.send(text, { startedAt, options: { split: false } })
-    assert.equal(f.sent[0].at - startedAt, gap)
+    assert.equal(f.sent[0].at - startedAt, 5000)
     const nextStartedAt = f.pacer.now()
     f.advance(4000)
     await f.send(text, { startedAt: nextStartedAt, options: { split: false } })
     await f.send(text + "\n" + text)
-    assert.deepEqual(f.sent.slice(1).map((item, i) => item.at - f.sent[i].at), [gap, gap, gap])
-    assert.deepEqual(f.waits, [gap - 4000, gap - 4000, gap, gap])
+    assert.deepEqual(f.sent.slice(1).map((item, i) => item.at - f.sent[i].at), [5000, 5000, gap])
+    assert.deepEqual(f.waits, [1000, 1000, 5000, gap])
     assert.equal(f.trace[1].previousLength, length)
-    assert.equal(f.trace[1].actualGapMs, gap)
+    assert.equal(f.trace[1].actualGapMs, 5000)
+  }
+})
+
+test("339字列表按接收时间补等，达到或超过5秒立即发送", async t => {
+  const list = "- " + "甲".repeat(167) + "\n- " + "乙".repeat(167)
+  for (const elapsed of [3000, 4999, 5000, 5544]) {
+    const f = clock(t), startedAt = f.pacer.now()
+    f.advance(elapsed)
+    await f.send(list, { startedAt })
+    assert.equal(f.sent.length, 1)
+    assert.equal(f.trace[0].length, 339)
+    assert.equal(f.trace[0].firstLatencyMs, Math.max(elapsed, 5000))
+    assert.deepEqual(f.waits, elapsed < 5000 ? [5000 - elapsed] : [])
   }
 })
 
@@ -47,22 +60,22 @@ test("慢API与长时间停顿只会拉长间隔，不额外叠加完整等待",
   assert.equal(f.trace[1].actualGapMs, 30000)
 })
 
-test("跨轮长句后的短句仍按上一条阅读长度等待", async t => {
+test("上一轮长句的阅读期限也受新消息的5秒上限约束", async t => {
   const f = clock(t)
   await f.send("甲".repeat(60))
   f.advance(4000)
-  await f.send("乙".repeat(20))
-  assert.equal(f.sent[1].at - f.sent[0].at, 21600)
-  assert.equal(f.waits[1], 17600)
+  await f.send("乙")
+  assert.equal(f.sent[1].at - f.sent[0].at, 9000)
+  assert.equal(f.trace[1].targetGapMs, 21600)
+  assert.equal(f.waits[1], 5000)
 })
 
-test("跨轮随机抖动仍为±10%，短句下限4秒、长句上限24秒", async t => {
+test("首条抖动后最多5秒，后续分段仍按±10%和4～24秒限制", async t => {
   for (const [sample, length, gap] of [[0, 40, 13320], [1, 40, 16280], [0, 1, 4000], [1, 180, 24000]]) {
     const f = clock(t)
     f.pacer.random = () => sample
-    await f.send("甲".repeat(length))
-    await f.send("乙".repeat(length))
-    assert.deepEqual(f.waits, [gap, gap])
+    await f.send("甲".repeat(length) + "\n" + "乙".repeat(length), { options: { minSegmentLength: 1 } })
+    assert.deepEqual(f.waits, [Math.min(gap, 5000), gap])
   }
 })
 
@@ -72,17 +85,19 @@ test("关闭拆分及结构保护的单条回复也等待，旧预算不会压�
   await f.send("{\"text\":\"" + "乙".repeat(60) + "\"}")
   await f.send(Array(6).fill("丙".repeat(80)).join("\n"), { options: { maxTotalDelayMs: 30000 } })
   assert.equal(f.sent.length, 8)
-  assert.equal(f.waits[0], 21600)
-  assert.ok(f.waits.slice(1).every(ms => ms === 24000))
+  assert.deepEqual(f.waits, [5000, 5000, 5000, 24000, 24000, 24000, 24000, 24000])
 })
 
 test("同一会话并发发送串行限速，不同群私聊各自计时", async t => {
   const f = clock(t)
-  await Promise.all([f.send("甲".repeat(20)), f.send("乙".repeat(20))])
-  assert.equal(f.sent[1].at - f.sent[0].at, 8000)
+  const startedAt = f.pacer.now()
+  await Promise.all([f.send("甲".repeat(20), { startedAt }), f.send("乙".repeat(20), { startedAt })])
+  assert.deepEqual(f.sent.map(s => s.value[0]), ["甲", "乙"])
+  assert.equal(f.trace[1].previousSentAt, f.sent[0].at)
+  assert.equal(f.trace[1].waitMs, 0)
   await f.send("丙", { key: "group:2" })
   await f.send("丁", { key: "private:1" })
-  assert.deepEqual(f.waits, [8000, 8000, 4000, 4000])
+  assert.deepEqual(f.waits, [5000, 4000, 4000])
 })
 
 test("协议确认完成后才更新时钟；发送失败和重试不会伪造最近发言", async t => {
@@ -101,8 +116,8 @@ test("协议确认完成后才更新时钟；发送失败和重试不会伪造�
   assert.equal(previous.lastLength, 20)
   await f.send("丙".repeat(20))
   assert.equal(f.trace[2].previousSentAt, f.sent[0].at)
-  assert.equal(f.trace[2].waitMs, 8000)
-  assert.equal(f.trace[2].firstLatencyMs, 8000)
+  assert.equal(f.trace[2].waitMs, 5000)
+  assert.equal(f.trace[2].firstLatencyMs, 5000)
 })
 
 test("等待中撤销允许或dispose，不再发消息、不更新发送记录", async t => {
@@ -160,12 +175,12 @@ test("真实runtime跨批次计时，消息合并/API耗时计入，结束sessio
   await r.turn()
   await r.runtime.buffer.finish("private:user:1")
   await r.turn()
-  assert.deepEqual(f.sent.map(x => x.at), [1008000, 1016000, 1024000])
-  assert.deepEqual(f.waits, [4000, 4000, 4000])
+  assert.deepEqual(f.sent.map(x => x.at), [1005000, 1010000, 1015000])
+  assert.deepEqual(f.waits, [1000, 1000, 1000])
   const records = r.logs.filter(x => x.event === "reply_sent").map(x => x.data.pacing[0])
-  assert.deepEqual(records.map(x => x.waitMs), [4000, 4000, 4000])
-  assert.equal(records[1].actualGapMs, 8000)
-  assert.equal(records[0].firstLatencyMs, 8000)
+  assert.deepEqual(records.map(x => x.waitMs), [1000, 1000, 1000])
+  assert.equal(records[1].actualGapMs, 5000)
+  assert.equal(records[0].firstLatencyMs, 5000)
 })
 
 test("主动沉默不重置最近成功发送时间", async t => {
@@ -182,8 +197,8 @@ test("主动沉默不重置最近成功发送时间", async t => {
   assert.equal(f.pacer.states.get("group:88").lastSentAt, sentAt)
   r.respond(answer)
   await r.turn(event)
-  assert.equal(f.sent[1].at - sentAt, 18800)
-  assert.equal(r.logs.at(-1).data.pacing[0].firstLatencyMs, 14800)
+  assert.equal(f.sent[1].at - sentAt, 9000)
+  assert.equal(r.logs.at(-1).data.pacing[0].firstLatencyMs, 5000)
   assert.ok(r.logs.some(x => x.event === "reply_skipped"))
 })
 
@@ -194,7 +209,7 @@ test("表情包也使用同一发送时钟，前置或后置都不会紧贴文�
     await r.turn()
     assert.equal(f.sent.length, 4)
     assert.deepEqual(f.sent.slice(1).map((x, i) => x.at - f.sent[i].at),
-      before ? [8000, 7200, 8000] : [7200, 8000, 7200])
+      before ? [8000, 5000, 8000] : [7200, 5000, 7200])
     assert.ok(r.logs[0].data.pacing.some(x => x.kind === "sticker"))
   }
 })
@@ -221,11 +236,11 @@ test("错误兜底也遵循跨轮节奏并记录实际间隔", async t => {
   await r.turn()
   r.runtime.client.complete = async () => { f.advance(1000); throw new Error("test error") }
   await r.turn()
-  assert.equal(f.sent[1].at - f.sent[0].at, 7200)
+  assert.equal(f.sent[1].at - f.sent[0].at, 5000)
   const record = r.logs.at(-1).data
   assert.equal(record.failed, true)
   assert.equal(record.pacing[0].kind, "fallback")
-  assert.equal(record.pacing[0].actualGapMs, 7200)
+  assert.equal(record.pacing[0].actualGapMs, 5000)
 })
 
 test("异步权限检查期间dispose，也不会绕过取消继续发送", async t => {
@@ -236,8 +251,8 @@ test("异步权限检查期间dispose，也不会绕过取消继续发送", asyn
   assert.deepEqual(f.waits, [])
 })
 
-test("用户停顿后再问，每批首条仍从新消息算20/40/60字反应时间", async t => {
-  for (const [length, gap] of [[20, 8000], [40, 14800], [60, 21600]]) {
+test("用户停顿后再问，短句可以早于5秒发送，长句最多补等至5秒", async t => {
+  for (const [length, gap] of [[5, 4000], [10, 4600], [60, 5000]]) {
     const f = clock(t), r = runtimeFixture(t, f)
     r.respond({ reply: "甲".repeat(length), emotion: "neutral" })
     await r.turn()
@@ -262,14 +277,14 @@ test("批次合并以最后一条用户消息接收时间为准，不使用第�
   await r.runtime.handleEvent({ ...r.e, time: 1, msg: "再补充一句" })
   f.advance(3000)
   await r.runtime.buffer.flush("private:user:1")
-  assert.equal(f.sent[0].at - lastReceivedAt, 8000)
+  assert.equal(f.sent[0].at - lastReceivedAt, 5000)
   assert.equal(r.logs.at(-1).data.pacing[0].reactionStartedAt, lastReceivedAt)
   const messages = r.runtime.buffer.get("private:user:1").sessionBatches[0].messages
   assert.equal(messages.length, 2)
   assert.ok(messages.every(message => !("receivedAt" in message)))
 })
 
-test("首条反应时间与连续间隔取较晚期限，不相加；后续分段不重算反应时间", async t => {
+test("首条期限只限制本批第一条，后续仍按上一条阅读长度等待", async t => {
   const f = clock(t)
   await f.send("甲".repeat(20))
   const previousSentAt = f.sent[0].at
@@ -277,22 +292,22 @@ test("首条反应时间与连续间隔取较晚期限，不相加；后续分�
   const startedAt = f.pacer.now()
   f.advance(4000)
   await f.send("乙".repeat(60) + "\n" + "丙".repeat(20), { startedAt })
-  assert.equal(f.sent[1].at - startedAt, 21600)
-  assert.equal(f.sent[1].at - previousSentAt, 22600)
+  assert.equal(f.sent[1].at - startedAt, 5000)
+  assert.equal(f.sent[1].at - previousSentAt, 6000)
   assert.equal(f.sent[2].at - f.sent[1].at, 21600)
   assert.deepEqual(f.trace.map(x => x.isBatchFirst), [true, true, false])
   assert.equal(f.trace[2].reactionTargetMs, null)
   assert.equal(f.trace[2].firstLatencyMs, null)
 })
 
-test("攻略每条从就绪起等一秒，字数、抖动、旧倍率及慢 API 都不改变等待", async t => {
-  for (const scale of [0, 0.5, 1]) {
+test("攻略首条最多补等一秒且受5秒期限限制，后续每条仍等一秒", async t => {
+  for (const [elapsed, extra] of [[3000, 1000], [4750, 250], [5000, 0], [15000, 0]]) {
     const f = clock(t), startedAt = f.pacer.now()
-    f.advance(15000)
-    const options = { guideDelayScale: scale, minDelayMs: 6000, maxDelayMs: 6000 }
-    for (const length of [1, 160]) await f.send("甲".repeat(length), { replyKind: "guide", startedAt, options })
-    assert.deepEqual(f.waits, [1000, 1000])
-    assert.equal(f.trace[0].firstLatencyMs, 16000)
+    f.advance(elapsed)
+    const options = { guideDelayScale: 0.5, minDelayMs: 6000, maxDelayMs: 6000 }
+    await f.send("甲\n" + "乙".repeat(160), { replyKind: "guide", startedAt, options })
+    assert.deepEqual(f.trace.map(item => item.waitMs), [extra, 1000])
+    assert.equal(f.trace[0].firstLatencyMs, elapsed + extra)
   }
 })
 
@@ -312,7 +327,7 @@ test("runtime攻略每段等一秒，切回闲聊使用普通节奏且共用成�
   assert.equal(chat.replyKind, "chat")
   assert.equal(chat.pacing[0].replyKind, "chat")
   assert.equal(chat.pacing[0].previousSentAt, previousSentAt)
-  assert.equal(f.sent.at(-1).at - previousSentAt, 8000)
+  assert.equal(f.sent.at(-1).at - previousSentAt, 5000)
   // Old user overrides must not reintroduce length-based guide delays.
   r.cfg.reply.guideDelayScale = 1
   r.respond({ reply: "丁".repeat(20), emotion: "neutral", replyKind: "guide" })
@@ -320,7 +335,7 @@ test("runtime攻略每段等一秒，切回闲聊使用普通节奏且共用成�
   assert.equal(r.logs.at(-1).data.pacing[0].waitMs, 1000)
 })
 
-test("知识库直接答与搜索后最终回答都等待一秒", async t => {
+test("攻略本地直接答可补等一秒，联网超过5秒则就绪即发送", async t => {
   for (const web of [false, true]) {
     const f = clock(t), r = runtimeFixture(t, f)
     r.cfg.webSearch = { enabled: web }
@@ -338,7 +353,7 @@ test("知识库直接答与搜索后最终回答都等待一秒", async t => {
     await r.turn()
     const timing = r.logs.find(x => x.event === "reply_sent").data.pacing[0]
     assert.equal(timing.replyKind, "guide")
-    assert.equal(timing.waitMs, 1000)
+    assert.equal(timing.waitMs, web ? 0 : 1000)
     assert.equal(lookups, web ? 1 : 0)
   }
 })
