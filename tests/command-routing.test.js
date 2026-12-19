@@ -166,6 +166,41 @@ test('特殊结果列的绑定/凭证/刷新入口仅引导扫码；失效提示
   assert.equal(await r.suggest(e), false)
 })
 
+test('直接更新抽卡记录遇到登录失效时，原回复一次给出私聊扫码和重试指令', async () => {
+  for (const error of ['uid:undefined,authkey获取失败：登录状态失效，请重新登录',
+    'uid:123456789,authkey获取失败：请重新绑定stoken', '未登录，请先登录']) {
+    const { router: r, calls } = router(), e = event('#更新抽卡记录')
+    await r.observe(e)
+    assert.equal(await r.loginGuide(e), false)
+    assert.deepEqual(e.sent, [])
+    await e.reply(error)
+    assert.equal(e.sent.length, 1)
+    assert.match(e.sent[0], /请私聊发送 #扫码登录.*再发送 #更新抽卡记录/)
+    assert.doesNotMatch(e.sent[0], /uid:|authkey|stoken/i)
+    assert.equal(await r.suggest(e), false)
+    assert.deepEqual(calls, [])
+  }
+})
+
+test('抽卡扫码提醒只处理原神更新的登录失败，尊重开关、原有提示和其他错误', async () => {
+  const error = 'uid:undefined,authkey获取失败：登录状态失效，请重新登录'
+  for (const [command, reply, options] of [
+    ['#更新抽卡记录', 'uid:undefined,authkey获取失败：网络超时'],
+    ['#更新抽卡记录', '抽卡记录获取中请稍等...'],
+    ['#更新抽卡记录', error + '\n请私聊发送 #扫码登录'],
+    ['#更新抽卡记录', error, { loginGuide: false }],
+    ['#更新抽卡记录', error, { disabledRows: ['A07'] }],
+    ['#更新抽卡记录', error, { disabledRows: ['D03'] }],
+    ['*更新抽卡记录', error], ['%更新抽卡记录', error], ['#更新面板', error],
+  ]) {
+    const { router: r, config } = router(), e = event(command)
+    await r.observe(e)
+    Object.assign(config.commandRouting, options)
+    await e.reply(reply)
+    assert.deepEqual(e.sent, [reply])
+  }
+})
+
 test('源消息与真实请求者绑定，后发言者不替换调用身份', async () => {
   const { router: r, calls, config } = router()
   const a = event(), b = event('随便聊聊', { user_id: 'b' })
