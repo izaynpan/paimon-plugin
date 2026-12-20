@@ -46,7 +46,7 @@ test("表情意图缺失/坏字段保守跳过，中性回复可提供独立意�
   assert.ok(normalizeStickerIntent(intent({ profiles: ["sleep"], topics: ["睡眠"], intensity: "低" })))
 })
 
-test("表情协议仅按语境模式加载，补话不加载，兼容旧情绪字段", () => {
+test("聊天与补话按语境模式加载表情协议，兼容旧情绪字段", () => {
   const session = { scene: "private", participants: {}, sessionBatches: [] }
   const config = cfg()
   const build = () => buildChatMessages({ session, config, replyBatchMessages: [{ text: "你好" }] })[0].content
@@ -54,9 +54,13 @@ test("表情协议仅按语境模式加载，补话不加载，兼容旧情绪�
   assert.match(build(), /emotion/)
   config.stickers.mode = "legacy"; assert.doesNotMatch(build(), /stickerIntent/)
   config.stickers.mode = "contextual"; config.stickers.enabled = false; assert.doesNotMatch(build(), /stickerIntent/)
+  const follow = () => buildUnansweredFollowUpMessages({ session, config, question: { sentAt: 1, batchIndex: 0 }, now: 2 })[0].content
+  assert.doesNotMatch(follow(), /stickerIntent|emotion/)
   config.stickers.enabled = true
-  const follow = buildUnansweredFollowUpMessages({ session, config, question: { sentAt: 1, batchIndex: 0 }, now: 2 })
-  assert.doesNotMatch(follow[0].content, /stickerIntent/)
+  assert.match(follow(), /stickerIntent/)
+  config.stickers.mode = "legacy"
+  assert.match(follow(), /emotion/)
+  assert.doesNotMatch(follow(), /stickerIntent/)
 })
 
 test("候选按主体互斥，别名有本轮依据才进入角色池，旧话题不会自动延续", () => {
@@ -247,7 +251,7 @@ test("部分文字发送失败不选图，合法沉默、错误兜底和缺失�
   f.respond({ reply: "普通回答", emotion: "happy" }); await f.turn(); assert.equal(f.requests.length, 4)
 })
 
-for (const change of ["new_message", "disabled", "plugin_disabled", "whitelist", "key", "mode", "dispose"]) {
+for (const change of ["new_message", "command", "disabled", "plugin_disabled", "whitelist", "key", "mode", "dispose"]) {
   test(`选图在途 ${change} 取消；忽略signal的迟到结果也不会发送`, async t => {
     const f = runtimeFixture(t)
     let resolveSelection, started
@@ -255,6 +259,12 @@ for (const change of ["new_message", "disabled", "plugin_disabled", "whitelist",
     f.onSelect(request => new Promise(resolve => { resolveSelection = () => resolve(selection(request)); started() }))
     const turn = f.turn(); await ready
     if (change === "new_message") await f.runtime.handleEvent(f.event("换个话题"))
+    else if (change === "command") {
+      f.config.commandRouting = { enabled: false }
+      const command = f.event("＃芙宁娜面板")
+      await f.runtime.commands.observe(command)
+      await command.reply({ type: "image", file: "panel" })
+    }
     else if (change === "dispose") await f.runtime.dispose()
     else {
       if (change === "disabled") f.config.stickers.enabled = false
@@ -265,10 +275,42 @@ for (const change of ["new_message", "disabled", "plugin_disabled", "whitelist",
       f.runtime.revalidateStickers(f.config)
     }
     await turn; resolveSelection(); await new Promise(resolve => setImmediate(resolve))
-    assert.deepEqual(f.sent, ["派蒙也高兴"])
+    assert.deepEqual(f.sent, change === "command" ? ["派蒙也高兴", { type: "image", file: "panel" }] : ["派蒙也高兴"])
     assert.equal(f.runtime.stickerJobs.size, 0)
   })
 }
+
+for (const enabled of [true, false]) test(`无前缀指令打断已排队的旧图，其他群和后续聊天不受影响，路由开关 ${enabled}`, async t => {
+  const f = runtimeFixture(t)
+  f.config.commandRouting = { enabled }
+  await f.runtime.handleEvent(f.event())
+  const external = f.event("查询图鉴")
+  await f.runtime.commands.observe(external)
+  await external.reply([{ type: "image", file: "atlas" }])
+  await f.runtime.buffer.flush("group:88")
+  assert.equal(f.requests.length, 1)
+  assert.equal(f.sent.length, 2)
+  const chat = f.event()
+  await f.runtime.commands.observe(chat)
+  await f.runtime.handleEvent(chat)
+  await f.runtime.commands.observe({ ...f.event("*面板"), group_id: "99" })
+  await f.runtime.buffer.flush("group:88")
+  assert.equal(f.sent.at(-1).type, "image")
+  assert.equal(f.requests.length, 3)
+})
+
+test("旧模式也会取消指令前的待发表情，不给自定义指令配图", async t => {
+  const f = runtimeFixture(t, { stickerSender: ({ e }) => e.reply({ type: "legacy" }) })
+  f.config.stickers.mode = "legacy"
+  f.config.trigger.ignoreCommandPrefixes = ["/"]
+  await f.runtime.handleEvent(f.event())
+  await f.runtime.commands.observe(f.event("/面板"))
+  await f.runtime.buffer.flush("group:88")
+  await f.turn(f.event("％面板"))
+  assert.deepEqual(f.sent, ["派蒙也高兴", "派蒙也高兴"])
+  await f.turn()
+  assert.equal(f.sent.at(-1).type, "legacy")
+})
 
 test("发送节奏等待期间取消可提前结束等待，不污染成功时钟", async t => {
   let now = 0, waiting

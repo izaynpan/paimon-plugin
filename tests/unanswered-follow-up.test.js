@@ -80,7 +80,6 @@ test("提问后满30秒才判断，补话单条一次、不递归，进入短期
   assert.equal(f.calls.length, 1)
   f.advance(1)
   f.autonomous.push(proactive)
-  f.runtime.stickerSelector = { send: async () => { throw Error("主动补话不能选图") } }
   await f.fire()
   assert.equal(f.calls.length, 2)
   assert.deepEqual(f.sent.map(x => x.text), [question, proactive.reply])
@@ -423,4 +422,53 @@ test("提问批次滚出短期上下文后，补话判断仍看到保留的后�
   const { afterQuestion } = JSON.parse(call.messages[1].content)
   assert.match(afterQuestion, /乙的最新话题/)
   assert.doesNotMatch(afterQuestion, /甲在聊别的/)
+})
+
+test("补话只在文字成功后尝试选图，传递实际补话和原问题，不递归", async t => {
+  const f = fixture(t, { group: false })
+  f.cfg.stickers = { enabled: true, probability: 1 }
+  await f.turn()
+  f.advance(30000)
+  const stickerIntent = { allowed: true, profiles: ["relax"], intensity: "低", tone: "自然", topics: [], characters: [] }
+  f.autonomous.push({ ...proactive, stickerIntent })
+  let input
+  f.runtime.stickerSelector = { send: async args => {
+    input = args
+    return args.sendImage(async () => Buffer.from("sent"))
+  } }
+  await f.fire()
+  assert.deepEqual(input.rawIntent, stickerIntent)
+  assert.deepEqual(input.context, { current: "", reply: proactive.reply, recent: question })
+  assert.deepEqual(f.sent.map(x => x.text.type || x.text), [question, proactive.reply, "image"])
+  assert.equal(f.q(), undefined)
+  assert.equal(f.runtime.stickerJobs.size, 0)
+  assert.equal(f.runtime.buffer.get(f.key).sessionBatches.at(-1).reply, proactive.reply)
+})
+
+test("补话等待期间出现指令，原问题不能再配图", async t => {
+  const f = fixture(t)
+  f.cfg.stickers = { enabled: true, mode: "legacy", sendAfterText: false }
+  await f.turn()
+  await f.runtime.commands.observe(f.event("#面板"))
+  f.advance(30000)
+  f.autonomous.push({ ...proactive, emotion: "happy" })
+  f.runtime.stickerSender = ({ e }) => e.reply({ type: "legacy" })
+  await f.fire()
+  assert.deepEqual(f.sent.map(x => x.text), [question, proactive.reply])
+  assert.doesNotMatch(f.calls.at(-1).messages[0].content, /emotion|stickerIntent/)
+})
+
+test("旧情绪模式下主动补话仍先发文字，文字失败时不配图", async t => {
+  for (const success of [true, false]) {
+    const f = fixture(t)
+    f.cfg.stickers = { enabled: true, mode: "legacy", sendAfterText: false }
+    await f.turn()
+    f.q().replyEvent.reply = async text => { f.sent.push({ text }); return success }
+    f.advance(30000)
+    f.autonomous.push({ ...proactive, emotion: "happy" })
+    f.runtime.stickerSender = ({ e, emotion }) => e.reply(emotion)
+    await f.fire()
+    assert.deepEqual(f.sent.map(x => x.text), success ? [question, proactive.reply, "happy"] : [question, proactive.reply])
+    assert.equal(f.runtime.stickerJobs.size, 0)
+  }
 })

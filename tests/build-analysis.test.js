@@ -652,3 +652,43 @@ test('群友目标查询期间仅本人可取消，迟到的目标不产生面�
   assert.equal(runtime.buffer.get('group:30003'), null)
   assert.equal(analysis.contexts.size, 0)
 })
+
+test('纯文字分析按攻略节奏选图，面板图成功、失败以及刷新均排除，选图不含快照', async t => {
+  const s = setup(), calls = [], choices = []
+  s.cfg.stickers = { enabled: true, probability: 1 }
+  const stickerIntent = { allowed: true, profiles: ['cheer'], intensity: '中', tone: '自然', topics: [], characters: [] }
+  const runtime = new PaimonRuntime({ config: { load: async () => s.cfg, getPersona: () => '派蒙' },
+    commandRouter: s.commands, buildAnalysis: s.analysis,
+    client: { complete: async args => { calls.push(args); return { data: { reply: '先保证充能吧', stickerIntent } } } },
+    stickerSelector: { send: async args => {
+      choices.push(args)
+      return args.sendImage(async () => Buffer.from('sticker'))
+    } },
+    modelLogger: { write: async () => {} }, knowledgeProvider: async () => ({}), logger: () => {} })
+  t.after(() => runtime.dispose())
+  const run = async text => {
+    const e = event(text)
+    await runtime.handleEvent(e)
+    await runtime.buffer.flush('group:30003')
+    return e.sent.map(item => item.type || item)
+  }
+  assert.deepEqual(await run(), ['image', '先保证充能吧'])
+  assert.doesNotMatch(calls.at(-1).messages[0].content, /stickerIntent/)
+  s.provider.render = async () => { throw Error('no image') }
+  assert.equal((await run()).length, 1)
+  assert.equal(choices.length, 0)
+  s.cfg.buildAnalysis.includePanelImage = false
+  assert.deepEqual(await run(), ['先保证充能吧', 'image'])
+  assert.match(calls.at(-1).messages[0].content, /stickerIntent/)
+  assert.equal(choices.length, 1)
+  assert.deepEqual(choices[0].rawIntent, stickerIntent)
+  assert.equal(choices[0].config.logging.includePrompt, false)
+  assert.equal(choices[0].config.logging.includeResponse, false)
+  assert.equal(choices[0].context.reply, '先保证充能吧')
+  assert.doesNotMatch(JSON.stringify(choices[0].context), /123456789|西风剑|201/)
+  assert.equal(runtime.stickerJobs.size, 0)
+  assert.doesNotMatch(JSON.stringify(runtime.buffer.get('group:30003').sessionBatches), /先保证充能吧/)
+  await run('更新面板再分析芙宁娜')
+  assert.equal(s.calls.length, 1)
+  assert.equal(choices.length, 1)
+})

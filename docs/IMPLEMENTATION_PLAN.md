@@ -1,5 +1,7 @@
 # paimon-plugin 对话机器人实现方案
 
+2026-12-20 表情包已覆盖主动补话和纯文字养成分析。指令和预期带图的面板操作继续独立处理，见第 9.9、14 节。
+
 2026-12-20 每批首条回复从最后一条消息接收起最多补等至第 5 秒，超过期限就绪即发。普通聊天、攻略和跨批阅读等待都受此限制，见第 13 节。
 
 2026-12-20 [剧情首次检索与补查](KNOWLEDGE_BASE_PLAN.md#章节主题与初查覆盖)。加载快照时提取章节主题，检索时清理问句边缘，弱匹配交给原聊天请求核对。保留一次本地补查。九章指定证据回归 98/100，角色 126/126。
@@ -80,6 +82,8 @@
 - [x] README、默认配置、运行数据忽略规则和单进程测试入口。
 
 ### 验证状态
+
+- [x] 2026-12-20 在 `7ac4a6b` 基础上扩展表情适用范围。Windows 运行 `node tests/run-tests.js` 通过 568/568，`node scripts/sticker-catalog.js validate` 通过 848/848。模拟补话、纯文字分析、面板图成功与失败、刷新、指令打断及跨群隔离。未调用真实 QQ 或模型接口。
 
 - [x] 2026-12-20 在 `7ca7991` 基础上限制每批首条等待。Windows 运行 `node tests/run-tests.js` 通过 560/560。模拟时钟覆盖 339 字列表、5 秒前后边界、跨轮阅读期限、攻略、连续分段及合并消息。未实测 QQ 平台送达时间。
 
@@ -174,7 +178,7 @@
 | 消息接纳 | [message-intake.js](../lib/message-intake.js) 的 `receiveMessage` | 过滤合成事件，判断看图与面板触发，补查历史和引用，去重并入队。 |
 | 分流与模型请求 | [chat-service.js](../lib/chat-service.js) 的 `runChatBatch` | 依次检查养成分析、专武图鉴、指令提示或直接调用。需要对话时构建请求，选择普通聊天或带检索的请求。模型选择的指令与直接调用走同一执行入口。 |
 | 组织和保存上下文 | [context-service.js](../lib/context-service.js) | `prepareChatContext` 读取图片、近期会话、记忆和知识，构建消息。`archiveReply` 按确认成功的文字分段归档。 |
-| 回复与错误处理 | [response-service.js](../lib/response-service.js) | `deliverChat` 处理合法沉默、文字、表情和补话元数据。`handleChatError` 区分取消、静默错误与普通兜底。 |
+| 回复与错误处理 | [response-service.js](../lib/response-service.js) | `deliverChat` 处理合法沉默、文字和补话元数据。聊天、补话和纯文字分析共用 [sticker-delivery.js](../lib/sticker-delivery.js) 发图。`handleChatError` 区分取消、静默错误与普通兜底。 |
 | 公共权限判断 | [access-policy.js](../lib/access-policy.js) | `sessionAllowed` 检查插件与群范围，`modelJobAllowed` 另核对任务密钥，`commandEventAllowed` 检查原事件、本人消息和群聊或私聊入口。 |
 
 每个批次独立保存配置快照、事件、发送节奏和任务引用。生成请求和解释模型结果使用同一份配置，发出消息前仍按最新权限复核。指令能力白名单、参数、目标、会话归属及各功能的取消条件仍在原模块中判断。修改分流顺序时同时运行 `tests/runtime-integration.test.js` 与 `tests/command-routing.test.js`。
@@ -481,13 +485,13 @@ conversation:
 1. ConversationBuffer 在文本发送、上下文入账后调用 onBatchComplete；全部文字成功才建立问题，从最后一条文字协议成功时间起等30秒，而非模型返回时间。原批次发送期间的新输入留在 pendingMessages，下一批可判断已建立的问题。每 sessionKey 最多一个问题。
 2. UnansweredFollowUp 仅在内存保存问题、目标、原批次索引/发送时间、事件与定时器。上下文复用 sessionBatches，不维护额外群聊全文缓存；自动补话使用原事件 reply 发送，不按 Bot 账号另建会话。
 3. 到期若普通批次正在运行/排队则延后检查，最多宽限30秒，之后放弃；session 过期不复活。runIdle 与正常批次共用 isReplying 锁，确保同会话模型调用串行，不伪造一条用户输入。
-4. 到期 API 单次判断并生成，type=unanswered_follow_up，最多256输出token、最长15秒、不重试；提示提供问题、对象、最近上下文和明确的 afterQuestion，避免把之前的话误认为回答。不带长期记忆或额外知识检索，不虚构来源。
+4. 到期 API 单次判断并生成，type=unanswered_follow_up，无表情任务时最多 256 个输出 token，有任务时最多 512 个，最长 15 秒，不重试；提示提供问题、对象、最近上下文和明确的 afterQuestion，避免把之前的话误认为回答。不带长期记忆或额外知识检索，不虚构来源。
 5. 响应允许 shouldReply=false，reason 为 not_appropriate/already_answered，reply 必须为空；发送时应为 true/unanswered_question，reply 非空、单行、≤80码点且不含 CQ 码。语气自然简短，不模板催人、不指责冷落或制造内疚。无效输出/异常安静结束，无兜底。
 6. 发送前再次核对 pending 对象身份、session ID/有效期、开关、key、白名单、待处理消息。请求/节奏等待期间任何新接纳文本都取消这次补话，结果丢弃且不重新请求；已发 API/协议消息不可撤回。未收到或被其他插件消费的消息、图片/语音不保证能判断。
-7. 只尝试发送一条、不重试、不发表情；沿用 ReplyPacer 连续消息间隔，isBatchFirst=false。成功后按当前调用快照设置同聊天3分钟冷却，普通回复不受影响；补话不递归建立问题，成功续活跃窗口。补话 batch 使用 origin=unanswered_follow_up、messages=[]，加入短期上下文但在记忆材料和评估入口均排除。
+7. 只尝试发送一条补话文字，不重试。文字成功后可按第 14 节选图。沿用 ReplyPacer 连续消息间隔，isBatchFirst=false。成功后按当前调用快照设置同聊天3分钟冷却，普通回复不受影响；补话不递归建立问题，成功续活跃窗口。补话 batch 使用 origin=unanswered_follow_up、messages=[]，加入短期上下文但在记忆材料和评估入口均排除。
 8. 模型选择不发、调用/发送失败或完成后均清理待回答问题；结束会话清理等待，dispose 清理等待及冷却定时器；冷却跨短 session 保留并到期释放，不持久化，不跨重启恢复。
 
-日志：follow_up_armed/not_armed/cancelled/due/decision/sent/error 记录问题 ID/原因等元数据，不含正文；补话实际文本及 pacing 沿用 reply_sent(type=unanswered_follow_up)，模型调用沿用 model_request/response/error 正文开关。默认关闭无额外 API；启用后正常请求有少量字段开销，每个到期候选最多额外一次模型调用。需要更新代码并重启，尚未部署，离线测试不代表语义判断准确率已验证。
+日志：follow_up_armed/not_armed/cancelled/due/decision/sent/error 记录问题 ID/原因等元数据，不含正文；补话实际文本及 pacing 沿用 reply_sent(type=unanswered_follow_up)，模型调用沿用 model_request/response/error 正文开关。默认关闭无额外 API；启用后正常请求有少量字段开销，每个到期候选最多一次补话判断，符合条件时另有最多一次语境选图。需要更新代码并重启，尚未部署，离线测试不代表语义判断准确率已验证。
 
 ### 9.10 图片理解与后续追问
 
@@ -749,6 +753,8 @@ session 内消息 → conversation-buffer 合并成 reply batch → 调用 DeepS
 ```
 
 ## 14. 表情包发送设计
+
+2026-12-20 群聊、私聊、看图、攻略、检索后的最终文字、主动补话及纯文字养成分析共用表情发送逻辑。补话和分析始终在文字成功后才尝试。指令、刷新、预期返回面板图的分析、固定操作提示和错误兜底不触发。指令观察器还会中止同聊天旧表情，涵盖等待合并、选图和发送间隔。
 
 2026-10-22 默认采用 contextual，读取标注库并在文字全部成功后，以一次有界短文本请求选图。派蒙优先、话题角色和最大五组补充的实际规则、迁移、取消与测试见 [表情包语境选择方案第9节](STICKER_SELECTION_PLAN.md#9-2026-10-22-实现落点与实际边界) 和 [README](../README.md#表情包)。以下为显式 `stickers.mode: legacy` 的旧情绪映射说明。
 
